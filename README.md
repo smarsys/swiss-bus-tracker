@@ -104,7 +104,7 @@ Noms de champs en snake_case ; valeurs de `status` en camelCase.
 
 Journaux : l'adresse du client dans le journal d'accès d'uvicorn est tronquée (IPv4 /24, IPv6 /48). Le chemin et la requête (`q=`, `stop_ref=`) restent journalisés. Les journaux du proxy Jelastic ne sont pas concernés.
 
-Au premier appel de chaque processus, le journal indique `rate limit: first request has N X-Forwarded-For entries` : `N` doit valoir `RATE_LIMIT_PROXY_HOPS`. Sinon, corriger la variable (trop bas : un client peut contourner la limite ; trop haut : retombe sur l'adresse vue par l'app, qui avec `--forwarded-allow-ips=*` est l'entrée la plus à gauche, falsifiable).
+Au premier appel de chaque processus, le journal indique `rate limit: first request has N X-Forwarded-For entries` : `N` doit valoir `RATE_LIMIT_PROXY_HOPS`. Sinon, corriger la variable. Trop basse : la clé devient l'adresse d'un de nos proxys, et **tous les clients partagent un seul compteur** (le service entier peut recevoir des 429). Trop haute : la clé devient une entrée écrite par le client, qui peut contourner la limite. Tant que la topologie n'est pas vérifiée, `RATE_LIMIT_PER_MINUTE=0` désactive la limite sans rien changer d'autre.
 
 ## Tests
 
