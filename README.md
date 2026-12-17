@@ -82,7 +82,7 @@ Noms de champs en snake_case ; valeurs de `status` en camelCase.
 ```
 
 - `fetched_at` : moment où **le relais** a interrogé OJP (pas l'horodatage d'OJP). Les départs sont servis depuis le cache pendant `CACHE_TTL_SECONDS` (20 s) ; chaque processus a son cache, deux réponses successives peuvent donc venir de deux caches différents.
-- `status` : `onTime` (≤ 1 min), `delayed`, `cancelled`, `scheduled` (pas de temps réel), `unknown`. `delay_minutes` et `already_passed` sont calculés au moment de `fetched_at`.
+- `status` : `onTime` (≤ 1 min), `delayed`, `cancelled`, `scheduled` (pas de temps réel), `unknown`. `delay_minutes` et `already_passed` sont calculés à la réception de la réponse OJP, juste après `fetched_at` (pris avant l'appel, pour que l'âge affiché ne soit jamais trop jeune). L'app calcule l'âge à partir de `fetched_at` et ne suppose pas qu'il ne fait qu'augmenter.
 - `estimated_time` vaut `null` sans temps réel.
 
 ### Erreurs

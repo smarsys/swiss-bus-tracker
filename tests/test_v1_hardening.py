@@ -1,5 +1,7 @@
 import logging
+import re
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -17,6 +19,8 @@ from app.ojp_client import (
     search_stops,
 )
 from app.ratelimit import SlidingWindowLimiter, client_key
+
+FIXTURES = Path(__file__).parent / "fixtures"
 
 
 @pytest.fixture(autouse=True)
@@ -341,3 +345,43 @@ def test_cache_prunes_expired_entries_and_locks(monkeypatch):
     cache.prune()
     assert len(cache) == 0
     assert cache._locks == {}
+
+
+def test_forged_line_before_proxy_line_is_ignored(client, monkeypatch):
+    """A proxy that adds its own X-Forwarded-For line (instead of appending)
+    must still win over the client's forged line."""
+    monkeypatch.setattr(main.limiter, "limit", 2)
+    monkeypatch.setattr(main, "RATE_LIMIT_PROXY_HOPS", 1)
+    with patch("app.main.get_stop_events", new_callable=AsyncMock) as mock:
+        mock.return_value = []
+        codes = [
+            client.get(
+                "/v1/departures?stop_ref=1",
+                headers=[("X-Forwarded-For", f"10.0.0.{i}"), ("X-Forwarded-For", "198.51.100.7")],
+            ).status_code
+            for i in range(3)
+        ]
+    assert codes == [200, 200, 429]
+
+
+@pytest.mark.asyncio
+async def test_naive_timestamp_becomes_ojp_error(monkeypatch):
+    xml = (FIXTURES / "stop_event_response.xml").read_bytes()
+    naive = re.sub(rb"(<TimetabledTime>[^<]*?)(Z|[+-]\d\d:\d\d)(</TimetabledTime>)", rb"\1\3", xml)
+    assert naive != xml
+
+    async def fake_post(self, *args, **kwargs):
+        return httpx.Response(200, content=naive)
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    with pytest.raises(OJPError):
+        await get_stop_events("1")
+
+
+def test_env_int_falls_back_on_garbage(monkeypatch):
+    monkeypatch.setenv("SBT_TEST_INT", "abc")
+    assert main._env_int("SBT_TEST_INT", 7) == 7
+    monkeypatch.setenv("SBT_TEST_INT", "")
+    assert main._env_int("SBT_TEST_INT", 7) == 7
+    monkeypatch.setenv("SBT_TEST_INT", "3")
+    assert main._env_int("SBT_TEST_INT", 7) == 3

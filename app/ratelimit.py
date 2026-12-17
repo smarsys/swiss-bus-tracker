@@ -60,7 +60,11 @@ def retry_after_header(seconds: float) -> str:
 
 
 def forwarded_hosts(headers: Mapping[str, str]) -> list[str]:
-    raw = headers.get("x-forwarded-for", "")
+    # A proxy may add its own X-Forwarded-For line instead of appending to the
+    # client's: join all lines, in order, as uvicorn does.
+    getlist = getattr(headers, "getlist", None)
+    lines = getlist("x-forwarded-for") if getlist else [headers.get("x-forwarded-for", "")]
+    raw = ", ".join(lines)
     return [h.strip() for h in raw.split(",") if h.strip()]
 
 

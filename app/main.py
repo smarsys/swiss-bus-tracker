@@ -27,6 +27,15 @@ load_dotenv()
 configure_logging()
 logger = logging.getLogger("app")
 
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.getenv(name, "")
+    try:
+        return int(raw) if raw.strip() else default
+    except ValueError:
+        logger.warning("%s is not an integer, using %d", name, default)
+        return default
+
 VERSION = "0.3.0"
 
 app = FastAPI(title="Swiss Bus Tracker", version=VERSION)
@@ -42,13 +51,13 @@ if cors_origins:
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 cache = TTLCache(ttl_seconds=int(os.getenv("CACHE_TTL_SECONDS", "20")))
-stop_search_cache = TTLCache(ttl_seconds=int(os.getenv("STOP_SEARCH_CACHE_TTL_SECONDS", "300")))
+stop_search_cache = TTLCache(ttl_seconds=_env_int("STOP_SEARCH_CACHE_TTL_SECONDS", 300))
 
 # Rate limiting: RATE_LIMIT_PER_MINUTE requests per client and per worker
 # (0 disables it). RATE_LIMIT_PROXY_HOPS = number of trusted reverse proxies
 # in front of the app (see app/ratelimit.py, client_key).
-limiter = SlidingWindowLimiter(int(os.getenv("RATE_LIMIT_PER_MINUTE", "120")))
-RATE_LIMIT_PROXY_HOPS = int(os.getenv("RATE_LIMIT_PROXY_HOPS", "1"))
+limiter = SlidingWindowLimiter(_env_int("RATE_LIMIT_PER_MINUTE", 120))
+RATE_LIMIT_PROXY_HOPS = _env_int("RATE_LIMIT_PROXY_HOPS", 1)
 RATE_LIMITED_PREFIXES = ("/api/", "/v1/")
 _forwarded_shape_logged = False
 
@@ -136,8 +145,10 @@ async def _fetch_departures(stop_ref: str, window_min: int) -> tuple[datetime, l
         cached = cache.get(cache_key)
         if cached is not None:
             return cached
+        # Taken before the call, so the reported age is never too young.
+        fetched_at = datetime.now(UTC)
         departures = await get_stop_events(stop_ref, window_min, OJP_FETCH_SIZE)
-        entry = (datetime.now(UTC), departures)
+        entry = (fetched_at, departures)
         cache.set(cache_key, entry)
         return entry
 

@@ -45,8 +45,8 @@ class IpAnonymizingFilter(logging.Filter):
             if isinstance(args, tuple) and args:
                 record.args = (anonymize_ip(args[0]),) + args[1:]
         except Exception:  # noqa: BLE001 - a log filter must never break a request
-            record.args = ()
-            record.msg = "access log record dropped by anonymizer"
+            args = record.args if isinstance(record.args, tuple) else ()
+            record.args = ("-",) + tuple(args[1:])
         return True
 
 

@@ -43,7 +43,9 @@ async def _post_ojp(endpoint: str, api_key: str, user_agent: str, xml_body: str)
 def _parse_or_raise(parser, *args):
     try:
         return parser(*args)
-    except (etree.XMLSyntaxError, ValueError) as e:
+    # TypeError/AttributeError: e.g. a timestamp without offset compared with
+    # an aware datetime. Any unparsable answer is an upstream failure (502).
+    except (etree.XMLSyntaxError, ValueError, TypeError, AttributeError) as e:
         logger.warning("OJP response could not be parsed: %s", type(e).__name__)
         raise OJPError("OJP response could not be parsed") from e
 
