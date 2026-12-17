@@ -1,7 +1,7 @@
 import logging
 import os
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -42,7 +42,7 @@ async def health():
 
 @app.get("/api/debug/now")
 async def debug_now():
-    utc_now = datetime.now(timezone.utc)
+    utc_now = datetime.now(UTC)
     naive_now = datetime.now()
     local_tz_name = time.tzname[time.daylight] if time.daylight else time.tzname[0]
     return {
@@ -89,7 +89,7 @@ async def api_departures(
             cache.set(cache_key, departures)
 
     # Filter by time window
-    cutoff = datetime.now(timezone.utc) + timedelta(minutes=window_min)
+    cutoff = datetime.now(UTC) + timedelta(minutes=window_min)
     departures = [d for d in departures if d.scheduled_time <= cutoff]
 
     if line:

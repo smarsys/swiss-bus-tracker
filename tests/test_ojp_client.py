@@ -1,5 +1,5 @@
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from unittest.mock import patch
 
 from app.cache import TTLCache
@@ -28,7 +28,7 @@ def test_parse_location_response(location_response_xml):
 
 def test_parse_stop_event_response(stop_event_response_xml):
     # Use a "now" that is before both departures so nothing is "already passed"
-    now = datetime(2026, 4, 21, 12, 0, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 4, 21, 12, 0, 0, tzinfo=UTC)
     deps = parse_stop_event_response(stop_event_response_xml, now=now)
     assert len(deps) == 2
 
@@ -51,12 +51,12 @@ def test_parse_stop_event_response(stop_event_response_xml):
 
 
 def test_already_passed_logic():
-    now = datetime(2026, 4, 21, 15, 0, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 4, 21, 15, 0, 0, tzinfo=UTC)
     dep = Departure(
         line="425",
         destination="Test",
-        scheduled_time=datetime(2026, 4, 21, 14, 30, 0, tzinfo=timezone.utc),
-        estimated_time=datetime(2026, 4, 21, 14, 33, 0, tzinfo=timezone.utc),
+        scheduled_time=datetime(2026, 4, 21, 14, 30, 0, tzinfo=UTC),
+        estimated_time=datetime(2026, 4, 21, 14, 33, 0, tzinfo=UTC),
     )
     dep.compute_status_and_delay(now)
     assert dep.already_passed is True
@@ -67,8 +67,8 @@ def test_already_passed_logic():
     dep2 = Departure(
         line="381",
         destination="Test2",
-        scheduled_time=datetime(2026, 4, 21, 16, 0, 0, tzinfo=timezone.utc),
-        estimated_time=datetime(2026, 4, 21, 16, 0, 0, tzinfo=timezone.utc),
+        scheduled_time=datetime(2026, 4, 21, 16, 0, 0, tzinfo=UTC),
+        estimated_time=datetime(2026, 4, 21, 16, 0, 0, tzinfo=UTC),
     )
     dep2.compute_status_and_delay(now)
     assert dep2.already_passed is False
@@ -79,7 +79,7 @@ def test_parse_real_stop_event_response():
     """Parse a real OJP response (no realtime data → all scheduled)."""
     from pathlib import Path
     xml = (Path(__file__).parent / "fixtures" / "real_stop_event_response.xml").read_bytes()
-    now = datetime(2026, 4, 21, 9, 0, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 4, 21, 9, 0, 0, tzinfo=UTC)
     deps = parse_stop_event_response(xml, now=now)
     assert len(deps) == 5
     for d in deps:
@@ -96,12 +96,12 @@ def test_parse_real_stop_event_response():
 
 def test_scheduled_vs_delayed_status():
     """Scheduled when no estimated, delayed when estimated > scheduled."""
-    now = datetime(2026, 4, 21, 10, 0, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 4, 21, 10, 0, 0, tzinfo=UTC)
     # No estimated → scheduled
     dep1 = Departure(
         line="1",
         destination="A",
-        scheduled_time=datetime(2026, 4, 21, 11, 0, 0, tzinfo=timezone.utc),
+        scheduled_time=datetime(2026, 4, 21, 11, 0, 0, tzinfo=UTC),
     )
     dep1.compute_status_and_delay(now)
     assert dep1.status == DepartureStatus.scheduled
@@ -109,8 +109,8 @@ def test_scheduled_vs_delayed_status():
     dep2 = Departure(
         line="2",
         destination="B",
-        scheduled_time=datetime(2026, 4, 21, 11, 0, 0, tzinfo=timezone.utc),
-        estimated_time=datetime(2026, 4, 21, 11, 0, 30, tzinfo=timezone.utc),
+        scheduled_time=datetime(2026, 4, 21, 11, 0, 0, tzinfo=UTC),
+        estimated_time=datetime(2026, 4, 21, 11, 0, 30, tzinfo=UTC),
     )
     dep2.compute_status_and_delay(now)
     assert dep2.status == DepartureStatus.on_time
@@ -120,7 +120,7 @@ def test_scheduled_vs_delayed_status():
 def test_xml_timestamps_are_utc():
     """Ensure build_stop_event_request emits UTC timestamps, not local time."""
     # Simulate a machine in CEST (UTC+2): local 11:12, UTC 09:12
-    fake_utc = datetime(2026, 4, 21, 9, 12, 0, tzinfo=timezone.utc)
+    fake_utc = datetime(2026, 4, 21, 9, 12, 0, tzinfo=UTC)
     with patch("app.ojp_client.datetime") as mock_dt:
         mock_dt.now.return_value = fake_utc
         mock_dt.side_effect = lambda *a, **kw: datetime(*a, **kw)
@@ -136,7 +136,7 @@ def test_parse_onward_stops():
     """Parse onward calls from StopEventResult."""
     from pathlib import Path
     xml = (Path(__file__).parent / "fixtures" / "stop_event_with_onward.xml").read_bytes()
-    now = datetime(2026, 4, 21, 8, 0, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 4, 21, 8, 0, 0, tzinfo=UTC)
     deps = parse_stop_event_response(xml, now=now)
     assert len(deps) == 2
 

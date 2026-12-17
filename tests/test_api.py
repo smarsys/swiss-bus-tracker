@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -20,7 +20,7 @@ def _make_departure(
     base: datetime | None = None,
 ) -> Departure:
     if base is None:
-        base = datetime(2026, 4, 21, 10, 0, 0, tzinfo=timezone.utc)
+        base = datetime(2026, 4, 21, 10, 0, 0, tzinfo=UTC)
     scheduled = base + timedelta(minutes=position_min)
     return Departure(
         line=line,
@@ -105,7 +105,7 @@ def test_direction_filter_matches_onward_stops(client):
 
 def test_respects_time_window(client):
     """With window_min=60, no departure beyond now+60min should be returned."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     deps = [
         _make_departure("S1", "A", 0, base=now),                           # now+0 → in window
         _make_departure("S2", "B", 0, base=now + timedelta(minutes=30)),    # now+30 → in window

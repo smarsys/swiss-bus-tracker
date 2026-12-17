@@ -1,6 +1,6 @@
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import httpx
 from lxml import etree
@@ -22,7 +22,7 @@ def _get_config() -> tuple[str, str, str]:
 
 
 def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def build_location_request(name: str, limit: int = 10) -> str:
@@ -121,7 +121,7 @@ def parse_location_response(xml_bytes: bytes) -> list[StopMatch]:
 
 def parse_stop_event_response(xml_bytes: bytes, now: datetime | None = None) -> list[Departure]:
     if now is None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
     root = etree.fromstring(xml_bytes)
     results = []
     for ser in root.findall(".//ojp:StopEventResult", NSMAP):
@@ -199,7 +199,7 @@ async def get_stop_events(
     num_results: int = 10,
 ) -> list[Departure]:
     endpoint, api_key, user_agent = _get_config()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     dep_time = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     xml_body = build_stop_event_request(stop_ref, dep_time, num_results)
     logger.debug("OJP StopEventRequest XML:\n%s", xml_body)
