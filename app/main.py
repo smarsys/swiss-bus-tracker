@@ -1,22 +1,40 @@
 import logging
 import os
+import re
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.cache import TTLCache
-from app.models import Departure, StopMatch
+from app.logsetup import configure_logging
+from app.models import Departure, DeparturesResponse, StopMatch, StopSearchResponse
 from app.ojp_client import OJPError, get_stop_events, search_stops
+from app.ratelimit import (
+    SlidingWindowLimiter,
+    client_key,
+    forwarded_hosts,
+    retry_after_header,
+)
 
 load_dotenv()
 
-logging.basicConfig(level=logging.DEBUG)
+configure_logging()
+logger = logging.getLogger("app")
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.getenv(name, "")
+    try:
+        return int(raw) if raw.strip() else default
+    except ValueError:
+        logger.warning("%s is not an integer, using %d", name, default)
+        return default
 
 VERSION = "0.3.0"
 
@@ -33,6 +51,45 @@ if cors_origins:
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 cache = TTLCache(ttl_seconds=int(os.getenv("CACHE_TTL_SECONDS", "20")))
+stop_search_cache = TTLCache(ttl_seconds=_env_int("STOP_SEARCH_CACHE_TTL_SECONDS", 300))
+
+# Rate limiting: RATE_LIMIT_PER_MINUTE requests per client and per worker
+# (0 disables it). RATE_LIMIT_PROXY_HOPS = number of trusted reverse proxies
+# in front of the app (see app/ratelimit.py, client_key).
+limiter = SlidingWindowLimiter(_env_int("RATE_LIMIT_PER_MINUTE", 120))
+RATE_LIMIT_PROXY_HOPS = _env_int("RATE_LIMIT_PROXY_HOPS", 1)
+RATE_LIMITED_PREFIXES = ("/api/", "/v1/")
+_forwarded_shape_logged = False
+
+
+def debug_endpoints_enabled() -> bool:
+    return os.getenv("ENABLE_DEBUG_ENDPOINTS", "") == "1"
+
+
+@app.middleware("http")
+async def rate_limit(request: Request, call_next):
+    global _forwarded_shape_logged
+    path = request.url.path
+    if not path.startswith(RATE_LIMITED_PREFIXES):
+        return await call_next(request)
+    if not _forwarded_shape_logged:
+        # Once per worker, without any address: lets the operator check that
+        # RATE_LIMIT_PROXY_HOPS matches the number of proxies in front.
+        _forwarded_shape_logged = True
+        logger.info(
+            "rate limit: first request has %d X-Forwarded-For entries, RATE_LIMIT_PROXY_HOPS=%d",
+            len(forwarded_hosts(request.headers)),
+            RATE_LIMIT_PROXY_HOPS,
+        )
+    peer = request.client.host if request.client else None
+    retry_after = limiter.check(client_key(request.headers, peer, RATE_LIMIT_PROXY_HOPS))
+    if retry_after is not None:
+        return JSONResponse(
+            status_code=429,
+            content={"detail": "rate_limited"},
+            headers={"Retry-After": retry_after_header(retry_after)},
+        )
+    return await call_next(request)
 
 
 @app.get("/health")
@@ -40,9 +97,11 @@ async def health():
     return {"status": "ok", "version": VERSION}
 
 
-@app.get("/api/debug/now")
+@app.get("/api/debug/now", include_in_schema=False)
 async def debug_now():
-    utc_now = datetime.now(timezone.utc)
+    if not debug_endpoints_enabled():
+        raise HTTPException(status_code=404, detail="Not Found")
+    utc_now = datetime.now(UTC)
     naive_now = datetime.now()
     local_tz_name = time.tzname[time.daylight] if time.daylight else time.tzname[0]
     return {
@@ -58,6 +117,7 @@ async def api_search_stops(
     q: str = Query(..., min_length=2, description="Stop name to search"),
     limit: int = Query(10, ge=1, le=50),
 ):
+    _reject_control_chars(q, "q")
     try:
         return await search_stops(q, limit)
     except OJPError as e:
@@ -65,31 +125,42 @@ async def api_search_stops(
 
 
 OJP_FETCH_SIZE = 50
+UPSTREAM_UNAVAILABLE = "upstream_unavailable"
+# Control characters are not valid in XML 1.0: reject them before OJP does.
+_CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
 
-@app.get("/api/departures", response_model=list[Departure])
-async def api_departures(
-    stop_ref: str = Query(..., alias="stopRef"),
-    line: str | None = Query(None),
-    direction: str | None = Query(None),
-    window_min: int = Query(60, ge=1, le=360),
-    num_results: int = Query(5, ge=1, le=50),
-):
+def _reject_control_chars(value: str | None, field: str) -> None:
+    if value and _CONTROL_CHARS.search(value):
+        raise HTTPException(status_code=422, detail=f"invalid characters in {field}")
+
+
+async def _fetch_departures(stop_ref: str, window_min: int) -> tuple[datetime, list[Departure]]:
+    """OJP departures for a stop, cached for CACHE_TTL_SECONDS. Returns the
+    time the relay fetched them (UTC) with the list; a cache hit keeps the
+    original fetch time."""
     cache_key = f"departures:{stop_ref}:{window_min}"
     lock = cache.get_lock(cache_key)
     async with lock:
         cached = cache.get(cache_key)
         if cached is not None:
-            departures = cached
-        else:
-            try:
-                departures = await get_stop_events(stop_ref, window_min, OJP_FETCH_SIZE)
-            except OJPError as e:
-                raise HTTPException(status_code=502, detail=str(e))
-            cache.set(cache_key, departures)
+            return cached
+        # Taken before the call, so the reported age is never too young.
+        fetched_at = datetime.now(UTC)
+        departures = await get_stop_events(stop_ref, window_min, OJP_FETCH_SIZE)
+        entry = (fetched_at, departures)
+        cache.set(cache_key, entry)
+        return entry
 
-    # Filter by time window
-    cutoff = datetime.now(timezone.utc) + timedelta(minutes=window_min)
+
+def _filter_departures(
+    departures: list[Departure],
+    window_min: int,
+    line: str | None,
+    direction: str | None,
+    limit: int,
+) -> list[Departure]:
+    cutoff = datetime.now(UTC) + timedelta(minutes=window_min)
     departures = [d for d in departures if d.scheduled_time <= cutoff]
 
     if line:
@@ -102,7 +173,69 @@ async def api_departures(
             or any(direction_lower in s.lower() for s in d.onward_stops)
         ]
 
-    return departures[:num_results]
+    return departures[:limit]
+
+
+@app.get("/api/departures", response_model=list[Departure])
+async def api_departures(
+    stop_ref: str = Query(..., alias="stopRef"),
+    line: str | None = Query(None),
+    direction: str | None = Query(None),
+    window_min: int = Query(60, ge=1, le=360),
+    num_results: int = Query(5, ge=1, le=50),
+):
+    _reject_control_chars(stop_ref, "stopRef")
+    try:
+        _, departures = await _fetch_departures(stop_ref, window_min)
+    except OJPError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    return _filter_departures(departures, window_min, line, direction, num_results)
+
+
+# --- API v1, for the mobile app -------------------------------------------
+
+
+@app.get("/v1/stops/search", response_model=StopSearchResponse)
+async def v1_search_stops(
+    q: str = Query(..., min_length=2, max_length=100, description="Stop name to search"),
+    limit: int = Query(8, ge=1, le=20),
+):
+    _reject_control_chars(q, "q")
+    query = q.strip()
+    if len(query) < 2:
+        raise HTTPException(status_code=422, detail="q must have at least 2 characters")
+    cache_key = f"stops:{query.casefold()}:{limit}"
+    lock = stop_search_cache.get_lock(cache_key)
+    async with lock:
+        stops = stop_search_cache.get(cache_key)
+        if stops is None:
+            try:
+                stops = await search_stops(query, limit)
+            except OJPError:
+                raise HTTPException(status_code=502, detail=UPSTREAM_UNAVAILABLE)
+            stop_search_cache.set(cache_key, stops)
+    return StopSearchResponse(stops=stops)
+
+
+@app.get("/v1/departures", response_model=DeparturesResponse)
+async def v1_departures(
+    stop_ref: str = Query(..., min_length=1, max_length=100),
+    line: str | None = Query(None, max_length=20),
+    direction: str | None = Query(None, max_length=100),
+    window_min: int = Query(60, ge=1, le=360),
+    limit: int = Query(5, ge=1, le=50),
+):
+    for value, field in ((stop_ref, "stop_ref"), (line, "line"), (direction, "direction")):
+        _reject_control_chars(value, field)
+    try:
+        fetched_at, departures = await _fetch_departures(stop_ref, window_min)
+    except OJPError:
+        raise HTTPException(status_code=502, detail=UPSTREAM_UNAVAILABLE)
+    return DeparturesResponse(
+        stop_ref=stop_ref,
+        fetched_at=fetched_at,
+        departures=_filter_departures(departures, window_min, line, direction, limit),
+    )
 
 
 @app.get("/static/sw.js")

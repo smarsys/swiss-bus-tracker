@@ -1,6 +1,7 @@
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from xml.sax.saxutils import escape
 
 import httpx
 from lxml import etree
@@ -14,6 +15,41 @@ NS_SIRI = "http://www.siri.org.uk/siri"
 NSMAP = {"ojp": NS_OJP, "siri": NS_SIRI}
 
 
+class OJPError(Exception):
+    """Upstream failure. The message never contains the upstream body."""
+
+
+async def _post_ojp(endpoint: str, api_key: str, user_agent: str, xml_body: str) -> bytes:
+    try:
+        async with httpx.AsyncClient(follow_redirects=True, timeout=15.0) as client:
+            resp = await client.post(
+                endpoint,
+                content=xml_body.encode("utf-8"),
+                headers={
+                    "Content-Type": "application/xml",
+                    "Authorization": f"Bearer {api_key}",
+                    "User-Agent": user_agent,
+                },
+            )
+    except httpx.HTTPError as e:
+        logger.warning("OJP request failed: %s", type(e).__name__)
+        raise OJPError(f"OJP request failed: {type(e).__name__}") from e
+    if resp.status_code != 200:
+        logger.warning("OJP returned HTTP %s", resp.status_code)
+        raise OJPError(f"OJP returned {resp.status_code}")
+    return resp.content
+
+
+def _parse_or_raise(parser, *args):
+    try:
+        return parser(*args)
+    # TypeError/AttributeError: e.g. a timestamp without offset compared with
+    # an aware datetime. Any unparsable answer is an upstream failure (502).
+    except (etree.XMLSyntaxError, ValueError, TypeError, AttributeError) as e:
+        logger.warning("OJP response could not be parsed: %s", type(e).__name__)
+        raise OJPError("OJP response could not be parsed") from e
+
+
 def _get_config() -> tuple[str, str, str]:
     endpoint = os.getenv("OJP_ENDPOINT", "https://api.opentransportdata.swiss/ojp20")
     api_key = os.getenv("OJP_API_KEY", "")
@@ -22,7 +58,7 @@ def _get_config() -> tuple[str, str, str]:
 
 
 def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def build_location_request(name: str, limit: int = 10) -> str:
@@ -39,7 +75,7 @@ def build_location_request(name: str, limit: int = 10) -> str:
                 <siri:RequestTimestamp>{now}</siri:RequestTimestamp>
                 <siri:MessageIdentifier>LIR-1</siri:MessageIdentifier>
                 <InitialInput>
-                    <Name>{name}</Name>
+                    <Name>{escape(name)}</Name>
                 </InitialInput>
                 <Restrictions>
                     <Type>stop</Type>
@@ -66,7 +102,7 @@ def build_stop_event_request(stop_ref: str, dep_time: str, num_results: int = 10
                 <siri:MessageIdentifier>SER-1</siri:MessageIdentifier>
                 <Location>
                     <PlaceRef>
-                        <StopPlaceRef>{stop_ref}</StopPlaceRef>
+                        <StopPlaceRef>{escape(stop_ref)}</StopPlaceRef>
                         <Name><Text>stop</Text></Name>
                     </PlaceRef>
                     <DepArrTime>{dep_time}</DepArrTime>
@@ -121,7 +157,7 @@ def parse_location_response(xml_bytes: bytes) -> list[StopMatch]:
 
 def parse_stop_event_response(xml_bytes: bytes, now: datetime | None = None) -> list[Departure]:
     if now is None:
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
     root = etree.fromstring(xml_bytes)
     results = []
     for ser in root.findall(".//ojp:StopEventResult", NSMAP):
@@ -177,20 +213,8 @@ def parse_stop_event_response(xml_bytes: bytes, now: datetime | None = None) -> 
 async def search_stops(name: str, limit: int = 10) -> list[StopMatch]:
     endpoint, api_key, user_agent = _get_config()
     xml_body = build_location_request(name, limit)
-    logger.debug("OJP LocationInformationRequest XML:\n%s", xml_body)
-    async with httpx.AsyncClient(follow_redirects=True, timeout=15.0) as client:
-        resp = await client.post(
-            endpoint,
-            content=xml_body.encode("utf-8"),
-            headers={
-                "Content-Type": "application/xml",
-                "Authorization": f"Bearer {api_key}",
-                "User-Agent": user_agent,
-            },
-        )
-    if resp.status_code != 200:
-        raise OJPError(f"OJP returned {resp.status_code}: {resp.text[:500]}")
-    return parse_location_response(resp.content)
+    content = await _post_ojp(endpoint, api_key, user_agent, xml_body)
+    return _parse_or_raise(parse_location_response, content)
 
 
 async def get_stop_events(
@@ -199,24 +223,10 @@ async def get_stop_events(
     num_results: int = 10,
 ) -> list[Departure]:
     endpoint, api_key, user_agent = _get_config()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     dep_time = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     xml_body = build_stop_event_request(stop_ref, dep_time, num_results)
-    logger.debug("OJP StopEventRequest XML:\n%s", xml_body)
-    async with httpx.AsyncClient(follow_redirects=True, timeout=15.0) as client:
-        resp = await client.post(
-            endpoint,
-            content=xml_body.encode("utf-8"),
-            headers={
-                "Content-Type": "application/xml",
-                "Authorization": f"Bearer {api_key}",
-                "User-Agent": user_agent,
-            },
-        )
-    if resp.status_code != 200:
-        raise OJPError(f"OJP returned {resp.status_code}: {resp.text[:500]}")
-    return parse_stop_event_response(resp.content, now)
+    content = await _post_ojp(endpoint, api_key, user_agent, xml_body)
+    return _parse_or_raise(parse_stop_event_response, content, now)
 
 
-class OJPError(Exception):
-    pass
