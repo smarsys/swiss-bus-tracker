@@ -47,3 +47,16 @@ class Departure(BaseModel):
                 self.status = DepartureStatus.delayed
         effective_time = self.estimated_time or self.scheduled_time
         self.already_passed = effective_time < now
+
+
+class StopSearchResponse(BaseModel):
+    stops: list[StopMatch]
+
+
+class DeparturesResponse(BaseModel):
+    stop_ref: str
+    # When the relay fetched these departures from OJP (UTC, ISO 8601 with
+    # offset). Served from cache for up to CACHE_TTL_SECONDS, so the app can
+    # show the age of what it displays.
+    fetched_at: datetime
+    departures: list[Departure]
