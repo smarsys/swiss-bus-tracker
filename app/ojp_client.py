@@ -44,8 +44,9 @@ def _parse_or_raise(parser, *args):
     try:
         return parser(*args)
     # TypeError/AttributeError: e.g. a timestamp without offset compared with
-    # an aware datetime. Any unparsable answer is an upstream failure (502).
-    except (etree.XMLSyntaxError, ValueError, TypeError, AttributeError) as e:
+    # an aware datetime. KeyError/IndexError: a missing element. pydantic's
+    # ValidationError is a ValueError. Any unparsable answer is an upstream failure (502).
+    except (etree.XMLSyntaxError, ValueError, TypeError, AttributeError, KeyError, IndexError) as e:
         logger.warning("OJP response could not be parsed: %s", type(e).__name__)
         raise OJPError("OJP response could not be parsed") from e
 

@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic OJP 2.0 TripDelivery (not a recorded answer): structure from the
+     VDV OJP 2.0 schema and examples, Service content modelled on the real
+     Swiss StopEvent answer in real_stop_event_response.xml. Times in UTC;
+     the search is 2026-12-22T07:00:00+01:00 (06:00Z). -->
+<OJP xmlns="http://www.vdv.de/ojp" xmlns:siri="http://www.siri.org.uk/siri" version="2.0">
+<OJPResponse>
+<siri:ServiceDelivery>
+<siri:ResponseTimestamp>2026-12-21T22:00:00Z</siri:ResponseTimestamp>
+<siri:ProducerRef>synthetic</siri:ProducerRef>
+<OJPTripDelivery>
+<siri:ResponseTimestamp>2026-12-21T22:00:00Z</siri:ResponseTimestamp>
+<siri:RequestMessageRef>TR-1</siri:RequestMessageRef>
+<CalcTime>120</CalcTime>
+<TripResult>
+<Id>t-before</Id>
+<Trip>
+<Id>t-before</Id>
+<Duration>PT40M</Duration>
+<StartTime>2026-12-22T05:53:00Z</StartTime>
+<EndTime>2026-12-22T06:33:00Z</EndTime>
+<Transfers>0</Transfers>
+<Leg>
+<Id>1</Id>
+<TimedLeg>
+<LegBoard><siri:StopPointRef>ch:1:sloid:70187:0:40469</siri:StopPointRef><StopPointName><Text xml:lang="fr">Oulens-sous-Echallens, collège</Text></StopPointName><ServiceDeparture><TimetabledTime>2026-12-22T05:53:00Z</TimetabledTime></ServiceDeparture><Order>8</Order></LegBoard>
+<LegAlight><siri:StopPointRef>ch:1:sloid:4200:0:1</siri:StopPointRef><StopPointName><Text xml:lang="fr">Yverdon-les-Bains, gare</Text></StopPointName><ServiceArrival><TimetabledTime>2026-12-22T06:33:00Z</TimetabledTime></ServiceArrival><Order>20</Order></LegAlight>
+<Service><OperatingDayRef>2026-12-22</OperatingDayRef><JourneyRef>ojp:96660:A:H:j26:3</JourneyRef><PublicCode>660</PublicCode><siri:LineRef>ojp:96660:A</siri:LineRef><Mode><PtMode>bus</PtMode></Mode><PublishedServiceName><Text xml:lang="fr">660</Text></PublishedServiceName><DestinationText><Text xml:lang="fr">Yverdon-les-Bains, gare</Text></DestinationText></Service>
+</TimedLeg>
+</Leg>
+</Trip>
+</TripResult>
+<TripResult>
+<Id>t-1</Id>
+<Trip>
+<Id>t-1</Id>
+<Duration>PT57M</Duration>
+<StartTime>2026-12-22T06:23:00Z</StartTime>
+<EndTime>2026-12-22T07:20:00Z</EndTime>
+<Transfers>1</Transfers>
+<Leg>
+<Id>1</Id>
+<TimedLeg>
+<LegBoard><siri:StopPointRef>ch:1:sloid:70187:0:40469</siri:StopPointRef><StopPointName><Text xml:lang="fr">Oulens-sous-Echallens, collège</Text></StopPointName><PlannedQuay><Text xml:lang="fr">A</Text></PlannedQuay><ServiceDeparture><TimetabledTime>2026-12-22T06:23:00Z</TimetabledTime><EstimatedTime>2026-12-22T06:26:00Z</EstimatedTime></ServiceDeparture><Order>8</Order></LegBoard>
+<LegAlight><siri:StopPointRef>ch:1:sloid:70238:0:971355</siri:StopPointRef><StopPointName><Text xml:lang="fr">Echallens, gare</Text></StopPointName><ServiceArrival><TimetabledTime>2026-12-22T06:33:00Z</TimetabledTime><EstimatedTime>2026-12-22T06:36:00Z</EstimatedTime></ServiceArrival><Order>12</Order></LegAlight>
+<Service><OperatingDayRef>2026-12-22</OperatingDayRef><JourneyRef>ojp:96240:_x0020_:R:j26:14</JourneyRef><PublicCode>425</PublicCode><siri:LineRef>ojp:96240:_x0020_</siri:LineRef><siri:DirectionRef>R</siri:DirectionRef><Mode><PtMode>bus</PtMode><siri:BusSubmode>localBus</siri:BusSubmode></Mode><PublishedServiceName><Text xml:lang="fr">425</Text></PublishedServiceName><DestinationText><Text xml:lang="fr">Echallens gare</Text></DestinationText></Service>
+</TimedLeg>
+</Leg>
+<Leg>
+<Id>2</Id>
+<TransferLeg>
+<TransferType>walk</TransferType>
+<LegStart><siri:StopPointRef>ch:1:sloid:70238:0:971355</siri:StopPointRef><Name><Text xml:lang="fr">Echallens, gare</Text></Name></LegStart>
+<LegEnd><siri:StopPointRef>ch:1:sloid:70238:0:2</siri:StopPointRef><Name><Text xml:lang="fr">Echallens, gare</Text></Name></LegEnd>
+<Duration>PT3M30S</Duration>
+</TransferLeg>
+</Leg>
+<Leg>
+<Id>3</Id>
+<TimedLeg>
+<LegBoard><siri:StopPointRef>ch:1:sloid:70238:0:2</siri:StopPointRef><StopPointName><Text xml:lang="fr">Echallens, gare</Text></StopPointName><ServiceDeparture><TimetabledTime>2026-12-22T06:45:00Z</TimetabledTime></ServiceDeparture><Order>3</Order></LegBoard>
+<LegAlight><siri:StopPointRef>ch:1:sloid:4200:0:1</siri:StopPointRef><StopPointName><Text xml:lang="fr">Yverdon-les-Bains, gare</Text></StopPointName><ServiceArrival><TimetabledTime>2026-12-22T07:20:00Z</TimetabledTime></ServiceArrival><Order>15</Order></LegAlight>
+<Service><OperatingDayRef>2026-12-22</OperatingDayRef><JourneyRef>ojp:96660:A:H:j26:5</JourneyRef><PublicCode>660</PublicCode><siri:LineRef>ojp:96660:A</siri:LineRef><Mode><PtMode>bus</PtMode></Mode><PublishedServiceName><Text xml:lang="fr">660</Text></PublishedServiceName><DestinationText><Text xml:lang="fr">Yverdon-les-Bains, gare</Text></DestinationText></Service>
+</TimedLeg>
+</Leg>
+</Trip>
+</TripResult>
+<TripResult>
+<Id>t-2</Id>
+<Trip>
+<Id>t-2</Id>
+<Duration>PT1H2M</Duration>
+<StartTime>2026-12-22T06:53:00Z</StartTime>
+<EndTime>2026-12-22T07:55:00Z</EndTime>
+<Transfers>0</Transfers>
+<Leg>
+<Id>1</Id>
+<TimedLeg>
+<LegBoard><siri:StopPointRef>ch:1:sloid:70187:0:40469</siri:StopPointRef><StopPointName><Text xml:lang="fr">Oulens-sous-Echallens, collège</Text></StopPointName><ServiceDeparture><TimetabledTime>2026-12-22T06:53:00Z</TimetabledTime></ServiceDeparture><Order>8</Order></LegBoard>
+<LegAlight><siri:StopPointRef>ch:1:sloid:4200:0:3</siri:StopPointRef><StopPointName><Text xml:lang="fr">Yverdon-les-Bains, Pestalozzi</Text></StopPointName><ServiceArrival><TimetabledTime>2026-12-22T07:50:00Z</TimetabledTime></ServiceArrival><Order>22</Order></LegAlight>
+<Service><OperatingDayRef>Unknown</OperatingDayRef><JourneyRef>ojp:96660:A:H:j26:7</JourneyRef><PublicCode>660</PublicCode><siri:LineRef>ojp:96660:A</siri:LineRef><Mode><PtMode>bus</PtMode></Mode><PublishedServiceName><Text xml:lang="fr">660</Text></PublishedServiceName><DestinationText><Text xml:lang="fr">Yverdon-les-Bains, gare</Text></DestinationText><Cancelled>true</Cancelled></Service>
+</TimedLeg>
+</Leg>
+<Leg>
+<Id>2</Id>
+<ContinuousLeg>
+<LegStart><siri:StopPointRef>ch:1:sloid:4200:0:3</siri:StopPointRef><Name><Text xml:lang="fr">Yverdon-les-Bains, Pestalozzi</Text></Name></LegStart>
+<LegEnd><StopPlaceRef>8504200</StopPlaceRef><Name><Text xml:lang="fr">Yverdon-les-Bains</Text></Name></LegEnd>
+<Service><PersonalMode>foot</PersonalMode></Service>
+<Duration>PT5M</Duration>
+</ContinuousLeg>
+</Leg>
+<Cancelled>true</Cancelled>
+</Trip>
+</TripResult>
+</OJPTripDelivery>
+</siri:ServiceDelivery>
+</OJPResponse>
+</OJP>
