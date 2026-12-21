@@ -7,13 +7,22 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.cache import TTLCache
 from app.logsetup import configure_logging
-from app.models import Departure, DeparturesResponse, StopMatch, StopSearchResponse
+from app.models import (
+    Departure,
+    DeparturesResponse,
+    StopMatch,
+    StopSearchResponse,
+    TripRequestBody,
+    TripsResponse,
+)
 from app.ojp_client import OJPError, get_stop_events, search_stops
 from app.ratelimit import (
     SlidingWindowLimiter,
@@ -21,6 +30,7 @@ from app.ratelimit import (
     forwarded_hosts,
     retry_after_header,
 )
+from app.trips import TripProblem, get_trips
 
 load_dotenv()
 
@@ -236,6 +246,49 @@ async def v1_departures(
         fetched_at=fetched_at,
         departures=_filter_departures(departures, window_min, line, direction, limit),
     )
+
+
+TRIPS_PATH = "/v1/trips"
+TRIPS_PAST = timedelta(days=1)
+TRIPS_FUTURE = timedelta(days=400)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request: Request, exc: RequestValidationError):
+    """On /v1/trips, a 422 never echoes what was sent (FastAPI's default puts
+    each invalid value, or the whole body, in `input`): only where and why."""
+    if request.url.path != TRIPS_PATH:
+        return await request_validation_exception_handler(request, exc)
+    detail = [
+        {"loc": list(err.get("loc", ())), "type": err.get("type", ""), "msg": err.get("msg", "")}
+        for err in exc.errors()
+    ]
+    return JSONResponse(status_code=422, content={"detail": detail})
+
+
+@app.post(TRIPS_PATH, response_model=TripsResponse)
+async def v1_trips(body: TripRequestBody):
+    """Itineraries between two stops (OJP TripRequest), for Pro habits.
+
+    Privacy (decision of 2026-12-20): origin and destination come in the body,
+    never in the URL, and are neither logged nor kept. No cache on purpose: a
+    cache would keep the pair in memory."""
+    if body.origin == body.destination:
+        raise HTTPException(status_code=422, detail="same_stop")
+    fetched_at = datetime.now(UTC)
+    # OJP timetables cover about a year; also keeps absurd years (overflow
+    # when converting to UTC) out of the request builder.
+    if not (fetched_at - TRIPS_PAST <= body.datetime <= fetched_at + TRIPS_FUTURE):
+        raise HTTPException(status_code=422, detail="date_out_of_range")
+    try:
+        trips = await get_trips(
+            body.origin, body.destination, body.datetime, body.arrive_by, body.limit
+        )
+    except TripProblem as problem:
+        raise HTTPException(status_code=422, detail=problem.code)
+    except OJPError:
+        raise HTTPException(status_code=502, detail=UPSTREAM_UNAVAILABLE)
+    return TripsResponse(fetched_at=fetched_at, trips=trips)
 
 
 @app.get("/static/sw.js")

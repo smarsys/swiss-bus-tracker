@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Synthetic, shaped like the VDV OJP 2.0 error example (functions/error). -->
+<OJP xmlns="http://www.vdv.de/ojp" xmlns:siri="http://www.siri.org.uk/siri" version="2.0">
+<OJPResponse>
+<siri:ServiceDelivery>
+<siri:ResponseTimestamp>2026-12-21T22:00:00Z</siri:ResponseTimestamp>
+<siri:ProducerRef>synthetic</siri:ProducerRef>
+<OJPTripDelivery>
+<siri:ResponseTimestamp>2026-12-21T22:00:00Z</siri:ResponseTimestamp>
+<siri:Status>false</siri:Status>
+<siri:ErrorCondition><siri:NoInfoForTopicError number="0"><siri:ErrorText>TRIP_NOTRIPFOUND</siri:ErrorText></siri:NoInfoForTopicError></siri:ErrorCondition>
+<CalcTime>20</CalcTime>
+<ErrorCondition><TripProblemType>TRIP_NOTRIPFOUND</TripProblemType></ErrorCondition>
+</OJPTripDelivery>
+</siri:ServiceDelivery>
+</OJPResponse>
+</OJP>
