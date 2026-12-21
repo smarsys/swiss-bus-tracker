@@ -386,3 +386,9 @@ def test_trip_fields_and_ojp_xml_never_logged(client, monkeypatch, caplog, statu
     assert any(r.name.startswith("httpcore") or r.name.startswith("httpx") for r in caplog.records) or body is not BODY
     for secret in (ORIGIN, DESTINATION, "Oulens", "<OJP", "StopPlaceRef", "TRIP_"):
         assert secret not in logged
+
+
+def test_transfers_computed_when_missing():
+    xml = TRIP_XML.replace(b"<Transfers>1</Transfers>", b"")
+    first = parse_trip_response(xml, _when(), False, 4)[0]
+    assert first.transfers == 1

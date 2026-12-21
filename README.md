@@ -99,7 +99,7 @@ Corps JSON (tout champ inconnu → 422) :
 - `origin`, `destination` : `stop_ref` de `/v1/stops/search` (1 à 100 caractères `A-Z a-z 0-9 : . _ -`), différents.
 - `datetime` : ISO 8601 **avec décalage obligatoire** (une heure sans décalage → 422 : le relais ne devine pas le fuseau). Heure de départ souhaitée, ou d'arrivée si `arrive_by` vaut `true`.
 - `datetime` doit tomber entre maintenant − 1 jour et maintenant + 400 jours, sinon 422 `date_out_of_range`.
-- `limit` : 1 à 6, défaut 4. Le relais demande `limit + 2` trajets à OJP, car OJP peut proposer un trajet avant l'heure de départ (ou après l'heure d'arrivée) demandée : ceux-là sont retirés, puis la liste est coupée à `limit`.
+- `limit` : 1 à 6, défaut 4. Le relais demande `limit + 2` trajets à OJP, car OJP peut proposer un trajet avant l'heure de départ (ou après l'heure d'arrivée) demandée : ceux-là sont retirés, puis la liste est coupée à `limit`. Limite connue : si OJP ne renvoyait que des trajets hors de la fenêtre, la réponse serait `trips: []` comme « aucun trajet » (cas jamais observé, non distingué).
 - Réponse 200 :
 
 ```json

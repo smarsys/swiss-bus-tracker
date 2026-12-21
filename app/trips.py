@@ -231,7 +231,9 @@ def _trip(el) -> Trip:
         start_time=_aware(_text(el, "ojp:StartTime")),
         end_time=_aware(_text(el, "ojp:EndTime")),
         duration_minutes=duration_minutes(_text(el, "ojp:Duration")),
-        transfers=int(_text(el, "ojp:Transfers") or 0),
+        transfers=int(
+            _text(el, "ojp:Transfers") or max(0, sum(leg.kind == "timed" for leg in legs) - 1)
+        ),
         cancelled=_flag(el, "ojp:Cancelled"),
         infeasible=_flag(el, "ojp:Infeasible"),
         legs=legs,
