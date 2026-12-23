@@ -38,6 +38,11 @@ CANCELLED = "cancelled"
 NOT_SERVICED = "not_serviced"
 DELAYED = "delayed"
 RESTORED = "restored"
+# The watched run is not in OJP's departures (timetable change, holiday).
+NOT_FOUND = "not_found"
+# Said once it is still missing this close to the planned departure, and was
+# already missing at an earlier look: one empty answer is not enough.
+NOT_FOUND_FROM = timedelta(minutes=10)
 _DISRUPTED = (CANCELLED, NOT_SERVICED)
 
 

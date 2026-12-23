@@ -21,6 +21,8 @@ from app.push import Alert, PushResult, Senders
 from app.watch import (
     CANCELLED,
     DELAYED,
+    NOT_FOUND,
+    NOT_FOUND_FROM,
     NOT_SERVICED,
     RESTORED,
     WATCH_AFTER_MAX,
@@ -108,6 +110,22 @@ def build_alert(
     return Alert(leg.habit_id, title, body, tag, leaves + timedelta(minutes=5))
 
 
+def build_missing_alert(occurrence: Occurrence) -> Alert:
+    """The watched departure is not in the timetable today. Said once a day
+    per phone: the habit may need a new base itinerary."""
+    leg = occurrence.leg
+    name = f"Ligne {leg.line}" if leg.line else "Ton transport"
+    title = f"{name} : départ introuvable"
+    body = (
+        f"Le départ de {_clock(occurrence.departure)} n’est pas dans l’horaire du jour. "
+        "Vérifie ton trajet dans l’app."
+    )
+    tag = hashlib.sha256(
+        f"{leg.journey_ref}|{leg.board_stop_ref}|{occurrence.service_date}".encode()
+    ).hexdigest()[:32]
+    return Alert(leg.habit_id, title, body, tag, occurrence.departure + timedelta(minutes=5))
+
+
 class Monitor:
     def __init__(self, store: HabitStore, senders: Senders, budget: OjpBudget, fetch=fetch_events):
         self.store, self.senders, self.budget, self._fetch = store, senders, budget, fetch
@@ -118,6 +136,11 @@ class Monitor:
         # every minute because of that.
         self._told: dict[RunKey, Notified] = {}
         self._purged_at: datetime | None = None
+        # Runs not found at a previous look (one empty answer is not enough).
+        self._missed: dict[RunKey, datetime] = {}
+        # (token, service day) whose "not found" alert is being sent: two
+        # stops of one tick must not both send it.
+        self._sending_missing: set[tuple[str, str]] = set()
 
     async def tick(self, now: datetime) -> None:
         if self._purged_at is None or now - self._purged_at >= PURGE_EVERY:
@@ -146,6 +169,7 @@ class Monitor:
 
         oldest = (now - timedelta(days=3)).date().isoformat()
         self._told = {k: state for k, state in self._told.items() if k[3] >= oldest}
+        self._missed = {k: at for k, at in self._missed.items() if k[3] >= oldest}
 
         fetching = asyncio.Semaphore(PARALLEL_FETCHES)
         pushing = asyncio.Semaphore(PARALLEL_PUSHES)
@@ -208,6 +232,7 @@ class Monitor:
             except OJPError:
                 return "failed"  # already logged; looked at again at the next tick
         missing = 0
+        lost: list[Occurrence] = []
         # One alert per device and departure: the same vehicle watched by two
         # habits of one phone must not ring twice.
         same: dict[tuple[str, str, str, str, int | None], list[Occurrence]] = {}
@@ -216,8 +241,13 @@ class Monitor:
             event = find_event(occurrence, events)
             if event is None:
                 missing += 1
+                run = run_key(occurrence.leg, occurrence.service_date)
+                if run in self._missed and occurrence.departure - now <= NOT_FOUND_FROM:
+                    lost.append(occurrence)
+                self._missed.setdefault(run, now)
                 continue
             run = run_key(occurrence.leg, occurrence.service_date)
+            self._missed.pop(run, None)
             if event.estimated or run not in self._expected:
                 self._expected[run] = event.estimated or event.scheduled
             state = decide(event, occurrence.leg.threshold_min, told.get(run))
@@ -232,11 +262,50 @@ class Monitor:
         alerts = [
             self._tell(pushing, group, *states[key], now) for key, group in same.items()
         ]
+        by_phone: dict[tuple[str, str], list[Occurrence]] = {}
+        for occurrence in lost:
+            phone_day = (occurrence.leg.token, occurrence.service_date.isoformat())
+            if not self._told_missing(phone_day, told) and phone_day not in self._sending_missing:
+                by_phone.setdefault(phone_day, []).append(occurrence)
+        for phone_day, group in by_phone.items():
+            self._sending_missing.add(phone_day)
+            alerts.append(self._tell_missing(pushing, phone_day, group))
         # Each on its own: one device's problem is never another's.
         for result in await asyncio.gather(*alerts, return_exceptions=True):
             if isinstance(result, BaseException):
                 logger.error("habit watch: an alert failed: %s", type(result).__name__)
         return missing
+
+    def _told_missing(self, phone_day: tuple[str, str], told: dict[RunKey, Notified]) -> bool:
+        """Whether this phone was already told of a missing departure that day."""
+        token, day = phone_day
+        return any(
+            k[0] == token and k[3] == day and state.kind == NOT_FOUND
+            for source in (told, self._told)
+            for k, state in source.items()
+        )
+
+    async def _tell_missing(
+        self, pushing: asyncio.Semaphore, phone_day: tuple[str, str], group: list[Occurrence]
+    ) -> None:
+        """At most one "not found" alert per phone and day, whatever the number
+        of habits or legs missing."""
+        leg = group[0].leg
+        state = Notified(NOT_FOUND, 0)
+        try:
+            async with pushing:
+                outcome = await self.senders[leg.platform].send(
+                    leg.token, build_missing_alert(group[0])
+                )
+            if outcome.result is PushResult.sent:
+                for occurrence in group:
+                    day = occurrence.service_date
+                    self._told[run_key(occurrence.leg, day)] = state
+                    await asyncio.to_thread(self.store.record, occurrence.leg, day, state)
+            elif outcome.result is PushResult.gone:
+                await asyncio.to_thread(self.store.forget_token, leg.token, outcome.gone_since)
+        finally:
+            self._sending_missing.discard(phone_day)
 
     async def _tell(
         self,
