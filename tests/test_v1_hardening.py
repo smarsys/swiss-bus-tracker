@@ -378,6 +378,24 @@ async def test_naive_timestamp_becomes_ojp_error(monkeypatch):
         await get_stop_events("1")
 
 
+def test_a_cancelled_departure_without_offset_is_an_upstream_error_not_a_500(client, monkeypatch):
+    xml = (FIXTURES / "stop_event_response.xml").read_bytes()
+    xml = xml.replace(b"<Cancelled>false</Cancelled>", b"<Cancelled>true</Cancelled>")
+    naive = re.sub(
+        rb"(<(Timetabled|Estimated)Time>[^<]*?)(Z|[+-]\d\d:\d\d)(</(Timetabled|Estimated)Time>)",
+        rb"\1\4",
+        xml,
+    )
+    assert naive != xml
+
+    async def fake_post(self, *args, **kwargs):
+        return httpx.Response(200, content=naive)
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    response = client.get("/v1/departures", params={"stop_ref": "8570187"})
+    assert response.status_code == 502
+
+
 def test_env_int_falls_back_on_garbage(monkeypatch):
     monkeypatch.setenv("SBT_TEST_INT", "abc")
     assert main._env_int("SBT_TEST_INT", 7) == 7
