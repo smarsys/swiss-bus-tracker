@@ -319,3 +319,17 @@ def test_two_habits_on_the_same_departure_ring_once(world):
     assert world.sender.titles == ["Ligne 425 : retard de 5 min", "Ligne 425 : départ annulé"]
     tags = {alert.tag for _, alert, _ in world.sender.sent}
     assert len(tags) == 1
+
+
+def test_one_stop_refused_by_ojp_while_others_answer_keeps_the_heartbeat(world):
+    world.sync(body(habit("1"), habit("2", legs=[LEG | {"board_stop_ref": "8504200"}])))
+    good = world.fetch
+
+    async def fetch(stop_ref, start):
+        if stop_ref == "8504200":
+            raise OJPError("unknown stop")
+        return await good(stop_ref, start)
+
+    world.monitor._fetch = fetch
+    world.look(10)
+    assert world.store.is_watched(DEPARTURE - timedelta(minutes=10))

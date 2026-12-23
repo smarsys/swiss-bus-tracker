@@ -165,10 +165,13 @@ class Monitor:
         missing = sum(r for r in results if isinstance(r, int))
         if missing:
             logger.info("habit watch: %d watched departures not found", missing)
-        if skipped or failed:
+        answered = sum(isinstance(r, int) for r in results)
+        if skipped or (failed and not answered):
             # No heartbeat: if OJP stays down or the budget stays used up,
             # push_available turns false within HEARTBEAT_MAX instead of
-            # claiming alerts that cannot go out.
+            # claiming alerts that cannot go out. One stop that OJP refuses
+            # (removed, or made up) while others answer is not an outage: it
+            # must not stop the alerts of every phone.
             return
         await asyncio.to_thread(self.store.beat, now)
 
