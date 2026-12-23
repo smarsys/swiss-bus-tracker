@@ -27,7 +27,7 @@ ANDROID_CHANNEL = "habit-alerts"
 # Apple refuses a provider token older than an hour, and refreshing it more
 # often than every 20 minutes.
 APNS_JWT_SECONDS = 45 * 60
-TIMEOUT_SECONDS = 15.0
+TIMEOUT_SECONDS = 10.0
 
 
 class PushResult(Enum):
@@ -78,6 +78,8 @@ class ApnsSender:
     def __init__(self, key: str, key_id: str, team_id: str, topic: str):
         self._key, self._key_id, self._team_id, self._topic = key, key_id, team_id, topic
         self._jwt: tuple[float, str] | None = None
+        # Kept open: Apple asks not to reconnect for each alert.
+        self._client: httpx.AsyncClient | None = None
         # A missing library or an unusable key must fail at startup, not at the
         # first alert.
         import h2  # noqa: F401 - APNs only speaks HTTP/2
@@ -117,23 +119,24 @@ class ApnsSender:
             "apns-collapse-id": alert.tag,
         }
         refused_by_production = False
-        async with httpx.AsyncClient(http2=True, timeout=TIMEOUT_SECONDS) as client:
-            # A build signed for development has a sandbox token, which the
-            # production host reports as BadDeviceToken.
-            for host in APNS_HOSTS:
-                try:
-                    response = await client.post(
-                        f"{host}/3/device/{token}", json=payload, headers=headers
-                    )
-                except httpx.HTTPError as e:
-                    logger.warning("APNs request failed: %s", type(e).__name__)
-                    return FAILED
-                if response.status_code == 200:
-                    return SENT
-                reason, timestamp = _apns_error(response)
-                if reason != "BadDeviceToken":
-                    break
-                refused_by_production = True
+        if self._client is None:
+            self._client = httpx.AsyncClient(http2=True, timeout=TIMEOUT_SECONDS)
+        # A build signed for development has a sandbox token, which the
+        # production host reports as BadDeviceToken.
+        for host in APNS_HOSTS:
+            try:
+                response = await self._client.post(
+                    f"{host}/3/device/{token}", json=payload, headers=headers
+                )
+            except httpx.HTTPError as e:
+                logger.warning("APNs request failed: %s", type(e).__name__)
+                return FAILED
+            if response.status_code == 200:
+                return SENT
+            reason, timestamp = _apns_error(response)
+            if reason != "BadDeviceToken":
+                break
+            refused_by_production = True
         if reason in ("Unregistered", "ExpiredToken"):
             since = datetime.fromtimestamp(timestamp / 1000, UTC) if timestamp else None
             return Outcome(PushResult.gone, since)

@@ -141,6 +141,14 @@ def _time(el, path: str) -> datetime | None:
     return value
 
 
+# Where OJP 2.0 says why a delivery is empty.
+_PROBLEMS = (
+    ".//ojp:StopEventProblemType",
+    ".//ojp:OJPGenericProblemType",
+    ".//siri:ErrorCondition//siri:ErrorText",
+)
+
+
 def parse_stop_events(xml_bytes: bytes) -> list[StopEvent]:
     """Departures with what is needed to recognise a journey. Raises
     ValueError when the answer is not a stop event delivery: an error must
@@ -170,6 +178,10 @@ def parse_stop_events(xml_bytes: bytes) -> list[StopEvent]:
                 not_serviced=_text(call, "ojp:NotServicedStop").lower() == "true",
             )
         )
+    if not events:
+        codes = {(el.text or "").strip() for path in _PROBLEMS for el in root.iterfind(path, NSMAP)}
+        if codes - {"", "STOPEVENT_NOEVENTFOUND"}:
+            raise ValueError("OJP stop event delivery with an error")
     return sorted(events, key=lambda e: e.scheduled)
 
 
@@ -205,17 +217,21 @@ def decide(event: StopEvent, threshold: int | None, last: Notified | None) -> No
         return None if last and last.kind == kind else Notified(kind, 0)
 
     delay = event.delay_minutes
+    if delay is None:
+        # Without real time, nothing is claimed: a cancellation that vanished
+        # together with the real time may still stand.
+        return None
     if last and last.kind in _DISRUPTED:
         # It runs after all. A delay worth an alert is the better news to give.
-        if delay is not None and threshold is not None and delay >= threshold:
+        if threshold is not None and delay >= threshold:
             return Notified(DELAYED, delay)
-        return Notified(RESTORED, delay or 0)
-    if delay is None or threshold is None:
-        # Without real time, nothing is claimed.
+        return Notified(RESTORED, delay)
+    if threshold is None:
         return None
     if last is None or last.kind == RESTORED:
         return Notified(DELAYED, delay) if delay >= threshold else None
     grew = delay - last.delay_minutes
-    if grew >= max(WORSE_BY_MINUTES, threshold) or -grew >= BETTER_BY_MINUTES:
+    crossed = last.delay_minutes < threshold <= delay
+    if crossed or grew >= max(WORSE_BY_MINUTES, threshold) or -grew >= BETTER_BY_MINUTES:
         return Notified(DELAYED, delay)
     return None

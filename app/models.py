@@ -195,8 +195,9 @@ class HabitsSyncBody(BaseModel):
 
 class HabitsSyncResponse(BaseModel):
     habits: int
-    # False when the relay holds no push credentials for this platform: the
-    # habits are kept but no alert can be sent, and the app must say so.
+    # False when the relay holds no push credentials for this platform, or when
+    # its watch is not running: the habits are kept but no alert can be sent,
+    # and the app must say so.
     push_available: bool
     # Without contact from the app for this long, everything is erased.
     retention_days: int

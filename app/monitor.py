@@ -9,7 +9,7 @@ import os
 from collections import defaultdict, deque
 from datetime import UTC, date, datetime, timedelta
 
-from app.habit_store import HabitStore, Notified, WatchedLeg
+from app.habit_store import HabitStore, Notified, RunKey, run_key
 from app.ojp_client import (
     OJPError,
     _get_config,
@@ -20,6 +20,7 @@ from app.ojp_client import (
 from app.push import Alert, PushResult, Senders
 from app.watch import (
     CANCELLED,
+    DELAYED,
     NOT_SERVICED,
     RESTORED,
     WATCH_AFTER_MAX,
@@ -41,6 +42,8 @@ TICK_SECONDS = 60
 PURGE_EVERY = timedelta(hours=1)
 FETCH_SIZE = 50
 PARALLEL_FETCHES = 5
+# A slow push service must not hold back the other alerts.
+PARALLEL_PUSHES = 20
 SlotKey = tuple[str, datetime]
 
 
@@ -76,7 +79,9 @@ def _clock(value: datetime) -> str:
     return value.astimezone(ZURICH).strftime("%H:%M")
 
 
-def build_alert(occurrence: Occurrence, event: StopEvent, state: Notified) -> Alert:
+def build_alert(
+    occurrence: Occurrence, event: StopEvent, state: Notified, now: datetime
+) -> Alert:
     line = event.line or occurrence.leg.line
     name = f"Ligne {line}" if line else "Ton transport"
     planned = f"Départ de {_clock(event.scheduled)}"
@@ -98,15 +103,19 @@ def build_alert(occurrence: Occurrence, event: StopEvent, state: Notified) -> Al
     tag = hashlib.sha256(
         f"{leg.habit_id}|{leg.leg_key}|{occurrence.service_date}".encode()
     ).hexdigest()[:32]
-    leaves = max(event.scheduled, event.estimated or event.scheduled)
+    leaves = max(event.scheduled, event.estimated or event.scheduled, now)
     return Alert(leg.habit_id, title, body, tag, leaves + timedelta(minutes=5))
 
 
 class Monitor:
     def __init__(self, store: HabitStore, senders: Senders, budget: OjpBudget, fetch=fetch_events):
         self.store, self.senders, self.budget, self._fetch = store, senders, budget, fetch
-        # Last estimated departure of each run, to follow a late vehicle.
-        self._expected: dict[tuple[WatchedLeg, date], datetime] = {}
+        # Last known departure of each run, to follow a late vehicle.
+        self._expected: dict[RunKey, datetime] = {}
+        # What was told since this process started. The database says it too,
+        # unless it could not be written (disk full): never repeat an alert
+        # every minute because of that.
+        self._told: dict[RunKey, Notified] = {}
         self._purged_at: datetime | None = None
 
     async def tick(self, now: datetime) -> None:
@@ -118,10 +127,15 @@ class Monitor:
 
         # Without credentials nothing could be sent: do not spend the quota.
         legs = [g for g in await asyncio.to_thread(self.store.legs) if g.platform in self.senders]
+        told = await asyncio.to_thread(self.store.notified) | self._told
         slots: dict[SlotKey, list[Occurrence]] = defaultdict(list)
         for leg in legs:
             for occurrence in occurrences(leg, now):
-                expected = self._expected.get((leg, occurrence.service_date))
+                run = run_key(leg, occurrence.service_date)
+                expected = self._expected.get(run)
+                if expected is None and run in told and told[run].kind == DELAYED:
+                    # Announced late before a restart: still to be followed.
+                    expected = occurrence.departure + timedelta(minutes=told[run].delay_minutes)
                 if is_due(occurrence, now, expected):
                     key = (stop_place_ref(leg.board_stop_ref), slot_start(occurrence.departure))
                     slots[key].append(occurrence)
@@ -129,11 +143,15 @@ class Monitor:
             k: at for k, at in self._expected.items() if now - at < 2 * WATCH_AFTER_MAX
         }
 
-        gate = asyncio.Semaphore(PARALLEL_FETCHES)
+        oldest = (now - timedelta(days=3)).date().isoformat()
+        self._told = {k: state for k, state in self._told.items() if k[3] >= oldest}
+
+        fetching = asyncio.Semaphore(PARALLEL_FETCHES)
+        pushing = asyncio.Semaphore(PARALLEL_PUSHES)
         # Soonest departures first: they are the ones served if the budget runs out.
         ordered = sorted(slots.items(), key=lambda item: item[0][1])
         results = await asyncio.gather(
-            *(self._watch_slot(gate, key, found, now) for key, found in ordered),
+            *(self._watch_slot(fetching, pushing, key, found, told, now) for key, found in ordered),
             return_exceptions=True,
         )
         for result in results:
@@ -145,6 +163,7 @@ class Monitor:
         missing = sum(r for r in results if isinstance(r, int))
         if missing:
             logger.info("habit watch: %d watched departures not found", missing)
+        await asyncio.to_thread(self.store.beat, now)
 
     async def _events(self, stop_ref: str, start: datetime, now: datetime) -> list[StopEvent] | None:
         """None when the budget is used up."""
@@ -153,12 +172,18 @@ class Monitor:
         return await self._fetch(stop_ref, start)
 
     async def _watch_slot(
-        self, gate: asyncio.Semaphore, key: SlotKey, found: list[Occurrence], now: datetime
+        self,
+        fetching: asyncio.Semaphore,
+        pushing: asyncio.Semaphore,
+        key: SlotKey,
+        found: list[Occurrence],
+        told: dict[RunKey, Notified],
+        now: datetime,
     ) -> int | str:
         """One OJP request for everyone who watches this stop at this time.
         Returns the number of departures not found, or "skipped"."""
         stop_ref, start = key
-        async with gate:
+        async with fetching:
             try:
                 events = await self._events(stop_ref, start, now)
                 if events is None:
@@ -167,46 +192,81 @@ class Monitor:
                 if len(events) >= FETCH_SIZE and events[-1].scheduled <= last:
                     # A big station: the list was cut before our departures.
                     more = await self._events(stop_ref, events[-1].scheduled, now)
-                    events += [e for e in more or [] if e not in events]
+                    if more is None:
+                        return "skipped"
+                    events += [e for e in more if e not in events]
             except OJPError:
                 return 0  # already logged; looked at again at the next tick
         missing = 0
+        alerts = []
         for occurrence in found:
             event = find_event(occurrence, events)
             if event is None:
                 missing += 1
                 continue
-            if event.estimated:
-                self._expected[(occurrence.leg, occurrence.service_date)] = event.estimated
-            await self._tell(occurrence, event, now)
+            run = run_key(occurrence.leg, occurrence.service_date)
+            if event.estimated or run not in self._expected:
+                self._expected[run] = event.estimated or event.scheduled
+            state = decide(event, occurrence.leg.threshold_min, told.get(run))
+            gone = max(event.scheduled, event.estimated or event.scheduled) < now
+            # A late vehicle can be cancelled after its planned time: always
+            # said. A delay is no news once the vehicle has left.
+            if state and (state.kind in (CANCELLED, NOT_SERVICED) or not gone):
+                alerts.append(self._tell(pushing, occurrence, event, state, now))
+        # Each on its own: one device's problem is never another's.
+        for result in await asyncio.gather(*alerts, return_exceptions=True):
+            if isinstance(result, BaseException):
+                logger.error("habit watch: an alert failed: %s", type(result).__name__)
         return missing
 
-    async def _tell(self, occurrence: Occurrence, event: StopEvent, now: datetime) -> None:
+    async def _tell(
+        self,
+        pushing: asyncio.Semaphore,
+        occurrence: Occurrence,
+        event: StopEvent,
+        state: Notified,
+        now: datetime,
+    ) -> None:
         leg, day = occurrence.leg, occurrence.service_date
-        last = await asyncio.to_thread(self.store.notified, leg, day)
-        state = decide(event, leg.threshold_min, last)
-        if state is None or max(event.scheduled, event.estimated or event.scheduled) < now:
-            return
-        outcome = await self.senders[leg.platform].send(leg.token, build_alert(occurrence, event, state))
+        async with pushing:
+            alert = build_alert(occurrence, event, state, now)
+            outcome = await self.senders[leg.platform].send(leg.token, alert)
         # Recorded after the send: a crash in between repeats the alert (which
         # replaces itself on the phone, same tag) instead of losing it.
         if outcome.result is PushResult.sent:
+            self._told[run_key(leg, day)] = state
             await asyncio.to_thread(self.store.record, leg, day, state)
         elif outcome.result is PushResult.gone:
             await asyncio.to_thread(self.store.forget_token, leg.token, outcome.gone_since)
 
 
+def _try_lock(path: str) -> int | None:
+    """The open lock file, or None when another process holds it."""
+    handle = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BaseException as e:
+        os.close(handle)
+        if isinstance(e, BlockingIOError):
+            return None
+        raise
+    return handle
+
+
 async def run_forever(monitor: Monitor, lock_path: str) -> None:
     """Runs the watch in the one process that holds the lock. The kernel frees
     it if that process dies, and another worker takes over within a minute."""
-    handle = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    handle = None
+    while handle is None:
+        try:
+            handle = _try_lock(lock_path)
+        except OSError as e:
+            # Said every minute: until it is fixed, no alert goes out (and
+            # push_available turns false, for lack of a heartbeat).
+            logger.error("habit watch: cannot lock its file: %s", type(e).__name__)
+        if handle is None:
+            await asyncio.sleep(TICK_SECONDS)
     try:
-        while True:
-            try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                await asyncio.sleep(TICK_SECONDS)
         logger.info("habit watch: running in this process")
         while True:
             started = datetime.now(UTC)

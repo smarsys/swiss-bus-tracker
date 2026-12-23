@@ -167,14 +167,14 @@ Habitudes Pro à surveiller pour un appareil. Le corps **remplace tout** ce que 
 - `days` : lundi = 1, mardi = 2, mercredi = 4… dimanche = 64, additionnés. `threshold_min` : retard minimum à signaler (1 à 120), `null` = annulation seulement.
 - `line`, `board_stop_ref`, `journey_ref` : ceux du tronçon dans la réponse de `/v1/trips` (`watch_ref`).
 - `depart_minutes` : heure prévue de départ, en minutes depuis minuit, heure suisse, au jour de l'habitude ; 1440 et plus = après minuit, le lendemain.
-- Réponse 200 : `{"habits": 1, "push_available": true, "retention_days": 90}`. `push_available: false` : le relais n'a pas de clé pour cette plateforme, aucune alerte ne partira et l'app doit le dire.
+- Réponse 200 : `{"habits": 1, "push_available": true, "retention_days": 90}`. `push_available: false` : le relais n'a pas de clé pour cette plateforme, ou sa surveillance ne tourne plus (aucun passage depuis 10 minutes) : aucune alerte ne partira et l'app doit le dire. Une clé révoquée par Apple ou Google n'est pas détectée ici, seulement dans le journal.
 - 503 `habits_unavailable` : la surveillance n'est pas configurée sur ce serveur, ou sa base est illisible.
 
 **Ce que fait le relais.** Chaque minute (toutes les 3 minutes entre 30 et 15 minutes avant le départ), un seul processus interroge OJP pour les tronçons qui partent dans les 30 minutes, jusqu'à leur départ réel (au plus 60 minutes après l'heure prévue). Une seule requête par arrêt et par créneau de 5 minutes, quel que soit le nombre d'appareils. Une alerte part :
 
 - à l'annulation du départ, ou si l'arrêt n'est plus desservi ;
-- quand le retard atteint le seuil, puis seulement s'il augmente encore d'au moins 3 minutes (ou du seuil, s'il est plus grand) ;
-- quand une alerte déjà envoyée n'est plus vraie : retard réduit d'au moins 2 minutes, départ rétabli.
+- quand le retard atteint le seuil, puis seulement s'il augmente encore d'au moins 3 minutes (ou du seuil, s'il est plus grand), ou repasse au-dessus du seuil ;
+- quand une alerte déjà envoyée n'est plus vraie : retard réduit d'au moins 2 minutes, départ rétabli (seulement si le temps réel le confirme).
 
 Sans temps réel, rien n'est affirmé. Un départ introuvable chez OJP n'envoie rien ; seul leur nombre est journalisé.
 

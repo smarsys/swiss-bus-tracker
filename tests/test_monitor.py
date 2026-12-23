@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import sqlite3
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -94,6 +95,64 @@ def test_a_late_vehicle_is_followed_after_its_planned_time(world):
     world.events = [event(12)]
     world.look(-3)
     assert world.sender.titles[-1] == "Ligne 425 : retard de 12 min"
+
+
+def test_a_late_vehicle_cancelled_after_its_planned_time_is_said(world):
+    world.sync(body(habit()))
+    world.events = [event(20)]
+    world.look(5)
+    world.events = [event(None, cancelled=True)]
+    world.look(-9)
+    assert world.sender.titles[-1] == "Ligne 425 : départ annulé"
+    assert world.sender.sent[-1][1].expires_at > DEPARTURE + timedelta(minutes=9)
+
+
+def test_a_late_vehicle_is_still_followed_after_a_restart_and_a_new_threshold(world):
+    world.sync(body(habit()))
+    world.events = [event(20)]
+    world.look(5)
+    world.sync(body(habit(threshold_min=5)))
+    world.monitor = Monitor(world.store, {"ios": world.sender}, OjpBudget(25, 12000), world.fetch)
+    world.events = [event(30)]
+    world.look(-4)
+    assert world.sender.titles[-1] == "Ligne 425 : retard de 30 min"
+
+
+def test_an_alert_that_cannot_be_recorded_is_not_repeated(world, monkeypatch, caplog):
+    world.sync(body(habit()))
+    world.sync(body(habit(), token=OTHER))
+
+    def full(*_):
+        raise sqlite3.OperationalError("disk full")
+
+    monkeypatch.setattr(world.store, "record", full)
+    world.events = [event(None, cancelled=True)]
+    world.look(10)
+    world.look(9)
+    assert sorted(token for token, _, _ in world.sender.sent) == [TOKEN, OTHER]
+    assert "an alert failed: OperationalError" in caplog.text
+
+
+def test_each_pass_leaves_a_heartbeat(world):
+    now = DEPARTURE - timedelta(hours=5)
+    assert not world.store.is_watched(now)
+    world.look(300)
+    assert world.store.is_watched(now + timedelta(minutes=10))
+    assert not world.store.is_watched(now + timedelta(minutes=11))
+
+
+def test_an_unusable_lock_is_reported_and_tried_again(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(monitor_module, "TICK_SECONDS", 0.01)
+
+    async def scenario():
+        task = asyncio.create_task(run_forever(None, str(tmp_path / "missing" / "x.lock")))
+        await asyncio.sleep(0.05)
+        assert not task.done()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(scenario())
+    assert caplog.text.count("cannot lock its file: FileNotFoundError") > 1
 
 
 def test_one_request_for_everyone_at_the_same_stop(world):
@@ -198,7 +257,7 @@ def test_soonest_departures_are_served_first_when_the_budget_runs_out(world, cap
     ],
 )
 def test_alert_texts_are_in_swiss_time(state, seen, title, text):
-    alert = build_alert(Occurrence(leg(), DEPARTURE.date(), DEPARTURE), seen, state)
+    alert = build_alert(Occurrence(leg(), DEPARTURE.date(), DEPARTURE), seen, state, DEPARTURE)
     assert (alert.title, alert.body) == (title, text)
     assert len(alert.tag.encode()) <= 64
     assert alert.expires_at == max(seen.scheduled, seen.estimated or seen.scheduled) + timedelta(minutes=5)

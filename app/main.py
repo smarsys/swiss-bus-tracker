@@ -352,14 +352,16 @@ def v1_habits(body: HabitsSyncBody):
     if habit_store is None:
         raise HTTPException(status_code=503, detail="habits_unavailable")
     try:
-        habit_store.sync(body, datetime.now(UTC))
+        now = datetime.now(UTC)
+        habit_store.sync(body, now)
+        watched = habit_store.is_watched(now)
     except sqlite3.Error as e:
         # Never the message nor a traceback: only what kind of failure.
         logger.error("habit sync failed: %s", type(e).__name__)
         raise HTTPException(status_code=503, detail="habits_unavailable") from None
     return HabitsSyncResponse(
         habits=len(body.habits),
-        push_available=body.platform in push_senders,
+        push_available=watched and body.platform in push_senders,
         retention_days=RETENTION.days,
     )
 

@@ -20,6 +20,8 @@ from datetime import date, datetime, timedelta
 from app.models import HabitsSyncBody
 
 RETENTION = timedelta(days=90)
+# Long enough for a redeployment, short enough to be told before a trip.
+HEARTBEAT_MAX = timedelta(minutes=10)
 SCHEMA_VERSION = 1
 
 _SCHEMA = """
@@ -51,6 +53,8 @@ CREATE TABLE sent (
     delay_minutes INTEGER NOT NULL,
     PRIMARY KEY (token, habit_id, leg_key, service_date)
 );
+-- One row: when the watch last completed a pass.
+CREATE TABLE heartbeat (id INTEGER PRIMARY KEY CHECK (id = 1), at INTEGER NOT NULL);
 """
 
 
@@ -66,6 +70,14 @@ class WatchedLeg:
     board_stop_ref: str
     journey_ref: str
     depart_minutes: int
+
+
+# Which leg of which device, on which day.
+RunKey = tuple[str, str, str, str]
+
+
+def run_key(leg: WatchedLeg, service_date: date) -> RunKey:
+    return (leg.token, leg.habit_id, leg.leg_key, service_date.isoformat())
 
 
 @dataclass(frozen=True)
@@ -114,7 +126,15 @@ class HabitStore:
         """Replace everything known about a device by `body`. No habit left
         means nothing to watch: the token itself is erased."""
         with self._connect() as db:
-            if body.previous_token and body.previous_token != body.token:
+            renewed = (
+                body.previous_token != body.token
+                and db.execute(
+                    "SELECT 1 FROM devices WHERE token = ?", (body.previous_token,)
+                ).fetchone()
+            )
+            # Only while the old token is there: the app may send the same
+            # request twice, when it did not get our answer.
+            if renewed:
                 # A renewed token keeps what the user was already told.
                 db.execute("DELETE FROM devices WHERE token = ?", (body.token,))
                 db.execute("PRAGMA defer_foreign_keys = ON")
@@ -165,14 +185,23 @@ class HabitStore:
             ).fetchall()
         return [WatchedLeg(*row) for row in rows]
 
-    def notified(self, leg: WatchedLeg, service_date: date) -> Notified | None:
+    def notified(self) -> dict[RunKey, Notified]:
+        """What each device was last told, for the days still kept."""
         with self._connect() as db:
-            row = db.execute(
-                "SELECT kind, delay_minutes FROM sent WHERE token = ? AND habit_id = ? "
-                "AND leg_key = ? AND service_date = ?",
-                (leg.token, leg.habit_id, leg.leg_key, service_date.isoformat()),
-            ).fetchone()
-        return Notified(*row) if row else None
+            rows = db.execute(
+                "SELECT token, habit_id, leg_key, service_date, kind, delay_minutes FROM sent"
+            ).fetchall()
+        return {row[:4]: Notified(*row[4:]) for row in rows}
+
+    def beat(self, now: datetime) -> None:
+        with self._connect() as db:
+            db.execute("INSERT OR REPLACE INTO heartbeat VALUES (1, ?)", (int(now.timestamp()),))
+
+    def is_watched(self, now: datetime) -> bool:
+        """Whether some process completed a pass lately. Any worker can tell."""
+        with self._connect() as db:
+            row = db.execute("SELECT at FROM heartbeat").fetchone()
+        return row is not None and now.timestamp() - row[0] <= HEARTBEAT_MAX.total_seconds()
 
     def record(self, leg: WatchedLeg, service_date: date, state: Notified) -> None:
         with self._connect() as db:

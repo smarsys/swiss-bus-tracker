@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import main
-from app.habit_store import HabitStore, Notified
+from app.habit_store import HabitStore, Notified, run_key
 
 TOKEN = "ab" * 32
 OTHER = "cd" * 32
@@ -34,6 +34,7 @@ def body(*habits: dict, **changes) -> dict:
 def store(tmp_path, monkeypatch):
     store = HabitStore(str(tmp_path / "habits.db"))
     store.migrate()
+    store.beat(datetime.now(UTC))
     monkeypatch.setattr(main, "habit_store", store)
     monkeypatch.setattr(main, "push_senders", {"ios": object()})
     main.limiter.reset()
@@ -67,6 +68,14 @@ def test_register_edit_and_delete(client, store):
 def test_says_when_no_alert_can_be_sent(client, store):
     answer = client.put("/v1/habits", json=body(habit(), platform="android", token=FCM))
     assert answer.json()["push_available"] is False
+
+
+def test_says_when_the_watch_is_not_running(client, store):
+    store.beat(datetime.now(UTC) - timedelta(minutes=11))
+    assert client.put("/v1/habits", json=body(habit())).json()["push_available"] is False
+    with sqlite3.connect(store.path) as db:
+        db.execute("DELETE FROM heartbeat")
+    assert client.put("/v1/habits", json=body(habit())).json()["push_available"] is False
 
 
 def test_off_without_a_database(client, monkeypatch):
@@ -108,6 +117,10 @@ def test_a_database_failure_is_a_503_without_details(client, store, monkeypatch,
     assert TOKEN not in caplog.text and TOKEN not in answer.text
 
 
+def _notified(store, leg, day: date) -> Notified | None:
+    return store.notified().get(run_key(leg, day))
+
+
 def _sync(store, payload: dict, at: datetime = NOW) -> None:
     store.sync(main.HabitsSyncBody.model_validate(payload), at)
 
@@ -119,11 +132,11 @@ def test_a_sync_never_forgets_what_was_told(store):
     # Opening the app from the alert syncs again: same leg, new threshold.
     _sync(store, body(habit(threshold_min=5)))
     (leg,) = store.legs()
-    assert store.notified(leg, date(2026, 4, 21)) == Notified("delayed", 4)
-    assert store.notified(leg, date(2026, 4, 22)) is None
+    assert _notified(store, leg, date(2026, 4, 21)) == Notified("delayed", 4)
+    assert _notified(store, leg, date(2026, 4, 22)) is None
     # Another departure is another story.
     _sync(store, body(habit(legs=[LEG | {"depart_minutes": 781}])))
-    assert store.notified(store.legs()[0], date(2026, 4, 21)) is None
+    assert _notified(store, store.legs()[0], date(2026, 4, 21)) is None
 
 
 def test_a_renewed_token_replaces_the_old_one(store):
@@ -132,7 +145,10 @@ def test_a_renewed_token_replaces_the_old_one(store):
     _sync(store, body(habit(), token=OTHER, previous_token=TOKEN))
     assert _tokens(store) == {OTHER}
     (leg,) = store.legs()
-    assert store.notified(leg, date(2026, 4, 21)) == Notified("cancelled", 0)
+    assert _notified(store, leg, date(2026, 4, 21)) == Notified("cancelled", 0)
+    # The same request again (our answer was lost): nothing is forgotten.
+    _sync(store, body(habit(), token=OTHER, previous_token=TOKEN))
+    assert _notified(store, leg, date(2026, 4, 21)) == Notified("cancelled", 0)
     # Turning the alerts off with both tokens leaves nothing.
     _sync(store, body(token=TOKEN, previous_token=OTHER))
     assert _tokens(store) == set()

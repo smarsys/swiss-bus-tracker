@@ -162,6 +162,13 @@ def test_cancelled_and_not_serviced_are_read():
 def test_an_answer_that_is_not_a_delivery_is_an_error():
     with pytest.raises(ValueError):
         parse_stop_events(b'<OJP xmlns="http://www.vdv.de/ojp"/>')
+    empty = (
+        '<OJP xmlns="http://www.vdv.de/ojp"><OJPStopEventDelivery><ErrorCondition>'
+        "<StopEventProblemType>{}</StopEventProblemType></ErrorCondition></OJPStopEventDelivery></OJP>"
+    )
+    assert parse_stop_events(empty.format("STOPEVENT_NOEVENTFOUND").encode()) == []
+    with pytest.raises(ValueError):
+        parse_stop_events(empty.format("STOPEVENT_LOCATIONUNKNOWN").encode())
 
 
 # --- what to say --------------------------------------------------------------
@@ -186,7 +193,10 @@ def test_an_answer_that_is_not_a_delivery_is_an_error():
         (0, 3, Notified(DELAYED, 1), None),
         (None, 3, Notified(DELAYED, 8), None),
         # Runs after all.
-        (None, 3, Notified(CANCELLED, 0), Notified(RESTORED, 0)),
+        (None, 3, Notified(CANCELLED, 0), None),  # the real time may just be down
+        (0, 3, Notified(CANCELLED, 0), Notified(RESTORED, 0)),
+        # Back over the threshold after "2 min": said, even if it grew little.
+        (11, 10, Notified(DELAYED, 2), Notified(DELAYED, 11)),
         (1, 3, Notified(CANCELLED, 0), Notified(RESTORED, 1)),
         (4, 3, Notified(NOT_SERVICED, 0), Notified(DELAYED, 4)),
         (20, None, Notified(CANCELLED, 0), Notified(RESTORED, 20)),
