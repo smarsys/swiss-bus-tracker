@@ -55,7 +55,8 @@ def configure_logging() -> None:
     level = getattr(logging, level_name, logging.INFO)
     logging.basicConfig(level=level)
     logging.getLogger().setLevel(level)
-    for noisy in ("httpx", "httpcore"):
+    # Their INFO/DEBUG lines carry URLs and headers: a push token, a credential.
+    for noisy in ("httpx", "httpcore", "h2", "hpack"):
         logging.getLogger(noisy).setLevel(max(level, logging.WARNING))
     access = logging.getLogger(ACCESS_LOGGER)
     if not any(isinstance(f, IpAnonymizingFilter) for f in access.filters):

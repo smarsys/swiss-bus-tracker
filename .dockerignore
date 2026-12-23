@@ -11,3 +11,7 @@ tests/
 .idea/
 node_modules/
 *.log
+*.db
+*.db-journal
+*.db.lock
+*.p8

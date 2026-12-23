@@ -1,6 +1,9 @@
+import asyncio
+import contextlib
 import logging
 import os
 import re
+import sqlite3
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -14,16 +17,21 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.cache import TTLCache
+from app.habit_store import RETENTION, HabitStore
 from app.logsetup import configure_logging
 from app.models import (
     Departure,
     DeparturesResponse,
+    HabitsSyncBody,
+    HabitsSyncResponse,
     StopMatch,
     StopSearchResponse,
     TripRequestBody,
     TripsResponse,
 )
+from app.monitor import Monitor, OjpBudget, run_forever
 from app.ojp_client import OJPError, get_stop_events, search_stops
+from app.push import Senders, senders_from_env
 from app.ratelimit import (
     SlidingWindowLimiter,
     client_key,
@@ -46,9 +54,52 @@ def _env_int(name: str, default: int) -> int:
         logger.warning("%s is not an integer, using %d", name, default)
         return default
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
-app = FastAPI(title="Swiss Bus Tracker", version=VERSION)
+# Habit watch (Pro). Off, with a 503 on its route, until HABITS_DB_PATH points
+# to a file on a persistent volume: on the container's own disk every
+# redeployment would silently erase the habits.
+habit_store: HabitStore | None = None
+push_senders: Senders = {}
+
+
+def _open_habit_store() -> HabitStore | None:
+    path = os.getenv("HABITS_DB_PATH", "").strip()
+    if not path:
+        logger.info("habit watch: off, HABITS_DB_PATH is not set")
+        return None
+    store = HabitStore(path)
+    try:
+        store.migrate()
+    except Exception as e:  # noqa: BLE001 - the timetable must keep working
+        logger.error("habit watch: off, database unusable: %s", type(e).__name__)
+        return None
+    return store
+
+
+@contextlib.asynccontextmanager
+async def lifespan(_: FastAPI):
+    global habit_store, push_senders
+    habit_store = _open_habit_store()
+    task = None
+    if habit_store is not None:
+        push_senders = senders_from_env()
+        logger.info(
+            "habit watch: on, ios=%s android=%s", "ios" in push_senders, "android" in push_senders
+        )
+        budget = OjpBudget(
+            _env_int("WATCH_OJP_PER_MINUTE", 25), _env_int("WATCH_OJP_PER_DAY", 12000)
+        )
+        monitor = Monitor(habit_store, push_senders, budget)
+        task = asyncio.create_task(run_forever(monitor, f"{habit_store.path}.lock"))
+    yield
+    if task is not None:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+
+app = FastAPI(title="Swiss Bus Tracker", version=VERSION, lifespan=lifespan)
 
 cors_origins = os.getenv("CORS_ORIGINS", "")
 if cors_origins:
@@ -249,15 +300,16 @@ async def v1_departures(
 
 
 TRIPS_PATH = "/v1/trips"
+HABITS_PATH = "/v1/habits"
 TRIPS_PAST = timedelta(days=1)
 TRIPS_FUTURE = timedelta(days=400)
 
 
 @app.exception_handler(RequestValidationError)
 async def validation_error_handler(request: Request, exc: RequestValidationError):
-    """On /v1/trips, a 422 never echoes what was sent (FastAPI's default puts
+    """On /v1/trips and /v1/habits, a 422 never echoes what was sent (FastAPI's default puts
     each invalid value, or the whole body, in `input`): only where and why."""
-    if request.url.path != TRIPS_PATH:
+    if request.url.path not in (TRIPS_PATH, HABITS_PATH):
         return await request_validation_exception_handler(request, exc)
     detail = [
         {"loc": list(err.get("loc", ())), "type": err.get("type", ""), "msg": err.get("msg", "")}
@@ -289,6 +341,27 @@ async def v1_trips(body: TripRequestBody):
     except OJPError:
         raise HTTPException(status_code=502, detail=UPSTREAM_UNAVAILABLE)
     return TripsResponse(fetched_at=fetched_at, trips=trips)
+
+
+@app.put(HABITS_PATH, response_model=HabitsSyncResponse)
+def v1_habits(body: HabitsSyncBody):
+    """Everything to watch for one device, in one go (Pro habits).
+
+    Privacy: the push token and the legs come in the body, never in the URL,
+    and are not logged. An empty list erases the device."""
+    if habit_store is None:
+        raise HTTPException(status_code=503, detail="habits_unavailable")
+    try:
+        habit_store.sync(body, datetime.now(UTC))
+    except sqlite3.Error as e:
+        # Never the message nor a traceback: only what kind of failure.
+        logger.error("habit sync failed: %s", type(e).__name__)
+        raise HTTPException(status_code=503, detail="habits_unavailable") from None
+    return HabitsSyncResponse(
+        habits=len(body.habits),
+        push_available=body.platform in push_senders,
+        retention_days=RETENTION.days,
+    )
 
 
 @app.get("/static/sw.js")

@@ -144,13 +144,50 @@ Corps JSON (tout champ inconnu → 422) :
 - Temps réel en mode `explanatory` : un trajet ou un tronçon **annulé reste dans la réponse** avec `cancelled: true` (le mode par défaut d'OJP le retirerait sans rien dire). `infeasible` : correspondance impossible selon le temps réel.
 - Aucun trajet trouvé (`TRIP_NOTRIPFOUND`) : `200` avec `trips: []`. Une réponse OJP sans trajet et sans ce code (autre erreur, statut `false`) donne 502 : jamais « aucun trajet » par défaut.
 
+### `PUT /v1/habits`
+
+Habitudes Pro à surveiller pour un appareil. Le corps **remplace tout** ce que le relais connaissait de cet appareil : ajouter, modifier ou supprimer une habitude, c'est renvoyer la liste à jour. Une liste vide efface le jeton et tout ce qui s'y rattache.
+**Confidentialité** : le jeton et les tronçons sont dans le corps, jamais dans l'URL ni dans un journal. Tout champ inconnu → 422, sans écho de la valeur reçue.
+
+```json
+{
+  "platform": "ios",
+  "token": "<jeton APNs en hexadécimal, ou jeton FCM>",
+  "previous_token": null,
+  "habits": [
+    {"id": "12", "days": 31, "threshold_min": 3,
+     "legs": [{"line": "425", "board_stop_ref": "ch:1:sloid:70187:0:40469",
+               "journey_ref": "ojp:96240:_x0020_:R:j26:14", "depart_minutes": 443}]}
+  ]
+}
+```
+
+- `previous_token` (facultatif) : ancien jeton du même appareil, quand le système l'a renouvelé ; il est effacé.
+- `habits` : 50 au plus, 10 tronçons au plus par habitude. `id` : numéro choisi par l'app, renvoyé dans l'alerte pour ouvrir le bon écran.
+- `days` : lundi = 1, mardi = 2, mercredi = 4… dimanche = 64, additionnés. `threshold_min` : retard minimum à signaler (1 à 120), `null` = annulation seulement.
+- `line`, `board_stop_ref`, `journey_ref` : ceux du tronçon dans la réponse de `/v1/trips` (`watch_ref`).
+- `depart_minutes` : heure prévue de départ, en minutes depuis minuit, heure suisse, au jour de l'habitude ; 1440 et plus = après minuit, le lendemain.
+- Réponse 200 : `{"habits": 1, "push_available": true, "retention_days": 90}`. `push_available: false` : le relais n'a pas de clé pour cette plateforme, aucune alerte ne partira et l'app doit le dire.
+- 503 `habits_unavailable` : la surveillance n'est pas configurée sur ce serveur, ou sa base est illisible.
+
+**Ce que fait le relais.** Chaque minute (toutes les 3 minutes entre 30 et 15 minutes avant le départ), un seul processus interroge OJP pour les tronçons qui partent dans les 30 minutes, jusqu'à leur départ réel (au plus 60 minutes après l'heure prévue). Une seule requête par arrêt et par créneau de 5 minutes, quel que soit le nombre d'appareils. Une alerte part :
+
+- à l'annulation du départ, ou si l'arrêt n'est plus desservi ;
+- quand le retard atteint le seuil, puis seulement s'il augmente encore d'au moins 3 minutes (ou du seuil, s'il est plus grand) ;
+- quand une alerte déjà envoyée n'est plus vraie : retard réduit d'au moins 2 minutes, départ rétabli.
+
+Sans temps réel, rien n'est affirmé. Un départ introuvable chez OJP n'envoie rien ; seul leur nombre est journalisé.
+
+**Ce qui est gardé** (SQLite) : jeton, plateforme, date du dernier contact, tronçons, dernière alerte envoyée par jour (3 jours). Tout est effacé à la demande de l'app, quand Apple ou Google déclare le jeton mort, ou après **90 jours sans contact**. Le texte de l'alerte (ligne, arrêt, heures) et le numéro de l'habitude passent par Apple ou Google.
+
 ### Erreurs
 
 | Code | Corps | Sens |
 |---|---|---|
-| 422 | `{"detail": …}` | Paramètre invalide (longueur, caractère de contrôle). Sur `/v1/trips`, chaque erreur ne donne que `loc`, `type` et `msg` : jamais la valeur reçue. |
+| 422 | `{"detail": …}` | Paramètre invalide (longueur, caractère de contrôle). Sur `/v1/trips` et `/v1/habits`, chaque erreur ne donne que `loc`, `type` et `msg` : jamais la valeur reçue. |
 | 422 | `{"detail": "same_stop"}`, `"unknown_stop"`, `"date_out_of_range"` | `/v1/trips` : origine = destination, arrêt inconnu d'OJP, date hors de l'horaire. |
 | 429 | `{"detail": "rate_limited"}` + en-tête `Retry-After` (s) | Trop de requêtes pour ce client. |
+| 503 | `{"detail": "habits_unavailable"}` | `/v1/habits` : surveillance non configurée ou base illisible. |
 | 502 | `{"detail": "upstream_unavailable"}` | OJP injoignable, en erreur ou réponse illisible. |
 
 ## Exploitation
@@ -161,6 +198,13 @@ Corps JSON (tout champ inconnu → 422) :
 | `ENABLE_DEBUG_ENDPOINTS` | vide | `1` réactive `/api/debug/now` (hors production uniquement). |
 | `RATE_LIMIT_PER_MINUTE` | `120` | Requêtes par minute et par client sur `/api/*` et `/v1/*`, **par processus** (2 workers ⇒ jusqu'au double). `0` désactive. |
 | `RATE_LIMIT_PROXY_HOPS` | `1` | Nombre de proxys de confiance devant l'app. Le client est identifié par l'entrée de `X-Forwarded-For` écrite par le proxy le plus extérieur (la `n`-ième en partant de la droite). |
+| `HABITS_DB_PATH` | vide | Fichier SQLite des habitudes, **sur un volume persistant** (ex. `/data/habits.db`). Vide : surveillance éteinte, `/v1/habits` répond 503. |
+| `APNS_PRIVATE_KEY`, `APNS_KEY_ID`, `APNS_TEAM_ID` | vide | Clé APNs (`.p8`), son identifiant et celui de l'équipe Apple. |
+| `APNS_TOPIC` | `com.smarsys.swissbustracker` | Identifiant de l'app iOS. |
+| `FCM_SERVICE_ACCOUNT_JSON` | vide | Compte de service Firebase (JSON). |
+| `WATCH_OJP_PER_MINUTE`, `WATCH_OJP_PER_DAY` | `25`, `12000` | Part du quota OJP (50 par minute, 20 000 par jour) laissée à la surveillance. |
+
+Les secrets (`APNS_PRIVATE_KEY`, `FCM_SERVICE_ACCOUNT_JSON`) s'écrivent tels quels ou en base64 (`base64 -i AuthKey_XXXX.p8`), jamais dans ce dépôt. Une clé absente ou invalide n'éteint que sa plateforme. Au démarrage, le journal indique `habit watch: on, ios=True android=True`, puis `habit watch: running in this process` dans un seul des processus (verrou `<HABITS_DB_PATH>.lock`). Mise en place pas à pas : [DEPLOYMENT.md](DEPLOYMENT.md#alertes-des-habitudes).
 
 Journaux : l'adresse du client dans le journal d'accès d'uvicorn est tronquée (IPv4 /24, IPv6 /48). Le chemin et la requête (`q=`, `stop_ref=`) restent journalisés ; `POST /v1/trips` ne laisse que son chemin (le corps n'est jamais journalisé, ni par uvicorn ni par le relais). Les journaux du proxy Jelastic ne sont pas concernés.
 
