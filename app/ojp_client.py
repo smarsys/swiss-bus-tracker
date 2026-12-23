@@ -181,10 +181,10 @@ def parse_stop_event_response(xml_bytes: bytes, now: datetime | None = None) -> 
         if timetabled_el is None or timetabled_el.text is None:
             continue
 
-        scheduled_time = datetime.fromisoformat(timetabled_el.text)
+        scheduled_time = _ojp_time(timetabled_el.text)
         estimated_time = None
         if estimated_el is not None and estimated_el.text:
-            estimated_time = datetime.fromisoformat(estimated_el.text)
+            estimated_time = _ojp_time(estimated_el.text)
 
         cancelled = cancelled_el is not None and cancelled_el.text and cancelled_el.text.lower() == "true"
 
@@ -209,6 +209,16 @@ def parse_stop_event_response(xml_bytes: bytes, now: datetime | None = None) -> 
 
     results.sort(key=lambda d: d.scheduled_time)
     return results
+
+
+def _ojp_time(text: str) -> datetime:
+    """An OJP time, which must carry its offset: never guessed. Without one,
+    a cancelled departure skipped every comparison in the parser and failed
+    later, outside it, as a 500 instead of an upstream error (502)."""
+    value = datetime.fromisoformat(text)
+    if value.tzinfo is None:
+        raise ValueError("OJP time without offset")
+    return value
 
 
 async def search_stops(name: str, limit: int = 10) -> list[StopMatch]:
