@@ -133,8 +133,20 @@ def test_fcm_request(server, alert):
     assert json.loads(message["data"]["body"]) == {"habit_id": "12"}
 
 
-def _fcm_refusal(status, code):
-    return httpx.Response(status, json={"error": {"status": "X", "details": [{"errorCode": code}]}})
+def _fcm_refusal(status, code, field=None):
+    details = [{"errorCode": code}]
+    if field:
+        details.append({"fieldViolations": [{"field": field, "description": "Invalid"}]})
+    return httpx.Response(status, json={"error": {"status": "X", "details": details}})
+
+
+@pytest.mark.parametrize(
+    ("field", "expected"),
+    [("message.token", PushResult.gone), ("message.android.ttl", PushResult.failed), (None, PushResult.failed)],
+)
+def test_a_token_fcm_never_issued_is_erased(server, alert, field, expected):
+    server[1].append(_fcm_refusal(400, "INVALID_ARGUMENT", field))
+    assert asyncio.run(FcmSender(ACCOUNT).send("made-up", alert)).result is expected
 
 
 @pytest.mark.parametrize(

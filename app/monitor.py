@@ -98,10 +98,11 @@ def build_alert(
         title, body = f"{name} : de nouveau à l’heure", f"{planned}."
     else:
         title, body = f"{name} : retard de {state.delay_minutes} min", f"{planned}{estimated}."
-    # At most 64 bytes for APNs, and nothing readable in it.
+    # At most 64 bytes for APNs, and nothing readable in it. Per departure,
+    # not per habit: a newer alert on the same vehicle replaces the older one.
     leg = occurrence.leg
     tag = hashlib.sha256(
-        f"{leg.habit_id}|{leg.leg_key}|{occurrence.service_date}".encode()
+        f"{leg.journey_ref}|{leg.board_stop_ref}|{occurrence.service_date}".encode()
     ).hexdigest()[:32]
     leaves = max(event.scheduled, event.estimated or event.scheduled, now)
     return Alert(leg.habit_id, title, body, tag, leaves + timedelta(minutes=5))
@@ -160,9 +161,15 @@ class Monitor:
         skipped = sum(r == "skipped" for r in results)
         if skipped:
             logger.warning("habit watch: %d stops skipped, OJP budget used up", skipped)
+        failed = sum(r == "failed" or isinstance(r, BaseException) for r in results)
         missing = sum(r for r in results if isinstance(r, int))
         if missing:
             logger.info("habit watch: %d watched departures not found", missing)
+        if skipped or failed:
+            # No heartbeat: if OJP stays down or the budget stays used up,
+            # push_available turns false within HEARTBEAT_MAX instead of
+            # claiming alerts that cannot go out.
+            return
         await asyncio.to_thread(self.store.beat, now)
 
     async def _events(self, stop_ref: str, start: datetime, now: datetime) -> list[StopEvent] | None:
@@ -181,7 +188,7 @@ class Monitor:
         now: datetime,
     ) -> int | str:
         """One OJP request for everyone who watches this stop at this time.
-        Returns the number of departures not found, or "skipped"."""
+        Returns the number of departures not found, "skipped" or "failed"."""
         stop_ref, start = key
         async with fetching:
             try:
@@ -196,9 +203,12 @@ class Monitor:
                         return "skipped"
                     events += [e for e in more if e not in events]
             except OJPError:
-                return 0  # already logged; looked at again at the next tick
+                return "failed"  # already logged; looked at again at the next tick
         missing = 0
-        alerts = []
+        # One alert per device and departure: the same vehicle watched by two
+        # habits of one phone must not ring twice.
+        same: dict[tuple[str, str, str, str, int | None], list[Occurrence]] = {}
+        states: dict[tuple[str, str, str, str, int | None], tuple[StopEvent, Notified]] = {}
         for occurrence in found:
             event = find_event(occurrence, events)
             if event is None:
@@ -212,7 +222,13 @@ class Monitor:
             # A late vehicle can be cancelled after its planned time: always
             # said. A delay is no news once the vehicle has left.
             if state and (state.kind in (CANCELLED, NOT_SERVICED) or not gone):
-                alerts.append(self._tell(pushing, occurrence, event, state, now))
+                leg = occurrence.leg
+                key = (leg.token, leg.journey_ref, stop_ref, state.kind, state.delay_minutes)
+                same.setdefault(key, []).append(occurrence)
+                states[key] = (event, state)
+        alerts = [
+            self._tell(pushing, group, *states[key], now) for key, group in same.items()
+        ]
         # Each on its own: one device's problem is never another's.
         for result in await asyncio.gather(*alerts, return_exceptions=True):
             if isinstance(result, BaseException):
@@ -222,20 +238,24 @@ class Monitor:
     async def _tell(
         self,
         pushing: asyncio.Semaphore,
-        occurrence: Occurrence,
+        group: list[Occurrence],
         event: StopEvent,
         state: Notified,
         now: datetime,
     ) -> None:
-        leg, day = occurrence.leg, occurrence.service_date
+        """One alert for the habits of one device that watch this departure,
+        recorded for each of them."""
+        leg = group[0].leg
         async with pushing:
-            alert = build_alert(occurrence, event, state, now)
+            alert = build_alert(group[0], event, state, now)
             outcome = await self.senders[leg.platform].send(leg.token, alert)
         # Recorded after the send: a crash in between repeats the alert (which
         # replaces itself on the phone, same tag) instead of losing it.
         if outcome.result is PushResult.sent:
-            self._told[run_key(leg, day)] = state
-            await asyncio.to_thread(self.store.record, leg, day, state)
+            for occurrence in group:
+                day = occurrence.service_date
+                self._told[run_key(occurrence.leg, day)] = state
+                await asyncio.to_thread(self.store.record, occurrence.leg, day, state)
         elif outcome.result is PushResult.gone:
             await asyncio.to_thread(self.store.forget_token, leg.token, outcome.gone_since)
 

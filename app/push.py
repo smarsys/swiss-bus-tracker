@@ -234,7 +234,11 @@ class FcmSender:
         if response.status_code == 200:
             return SENT
         code = _fcm_error(response)
-        if code == "UNREGISTERED":
+        if code == "UNREGISTERED" or (code == "INVALID_ARGUMENT" and _fcm_bad_token(response)):
+            # A token FCM never issued (or no longer knows): erased like an
+            # unregistered one, so a made-up token cannot keep using the
+            # OJP quota for 90 days. Any other invalid argument is our bug:
+            # logged, the token kept.
             return Outcome(PushResult.gone)
         if response.status_code == 401:
             self._access = None
@@ -252,6 +256,19 @@ def _fcm_error(response: httpx.Response) -> str:
         return _word(error.get("status"))
     except (ValueError, KeyError, TypeError, AttributeError):
         return "?"
+
+
+def _fcm_bad_token(response: httpx.Response) -> bool:
+    """Whether FCM blames the registration token itself (a BadRequest
+    field violation on message.token)."""
+    try:
+        for detail in response.json()["error"].get("details", []):
+            for violation in detail.get("fieldViolations", []):
+                if violation.get("field") == "message.token":
+                    return True
+    except (ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return False
 
 
 Senders = dict[str, ApnsSender | FcmSender]

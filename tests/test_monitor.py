@@ -291,3 +291,31 @@ def test_only_one_process_watches(tmp_path, monkeypatch):
         await asyncio.gather(second, return_exceptions=True)
 
     asyncio.run(scenario())
+
+
+def test_no_heartbeat_while_ojp_fails_or_the_budget_is_used_up(world):
+    world.sync(body(habit()))
+    now = DEPARTURE - timedelta(minutes=12)
+    world.events = OJPError("down")
+    world.look(12)
+    assert not world.store.is_watched(now)
+    world.events = [event(0)]
+    world.monitor.budget = OjpBudget(0, 0)
+    world.look(11)
+    assert not world.store.is_watched(now)
+    world.monitor.budget = OjpBudget(25, 12000)
+    world.look(10)
+    assert world.store.is_watched(now + timedelta(minutes=2))
+
+
+def test_two_habits_on_the_same_departure_ring_once(world):
+    world.sync(body(habit("1"), habit("2", threshold_min=5)))
+    world.events = [event(5)]
+    world.look(10)
+    world.look(9)
+    assert world.sender.titles == ["Ligne 425 : retard de 5 min"]
+    world.events = [event(None, cancelled=True)]
+    world.look(8)
+    assert world.sender.titles == ["Ligne 425 : retard de 5 min", "Ligne 425 : départ annulé"]
+    tags = {alert.tag for _, alert, _ in world.sender.sent}
+    assert len(tags) == 1
