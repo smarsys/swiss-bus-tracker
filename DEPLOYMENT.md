@@ -53,6 +53,21 @@ Endpoint : `GET /health` → `{"status": "ok", "version": "0.2.0"}`
 
 ---
 
+## Alertes des habitudes
+
+Sans cette configuration, le relais fonctionne comme avant et `/v1/habits` répond 503.
+
+1. **Volume** : panneau Jelastic → nœud de l'application → **Volumes** → ajouter un volume **local** sur `/data`. Le redéploiement garde les volumes (`useExistingVolumes=true`).
+2. **Clé Apple** : developer.apple.com → Certificates, Identifiers & Profiles → **Keys** → clé avec *Apple Push Notifications service (APNs)*, environnement *Sandbox & Production*. Le fichier `.p8` ne se télécharge qu'une fois.
+3. **Clé Google** : le JSON du compte de service Firebase déjà créé.
+4. **Variables** du nœud (secrets en base64, sur une seule ligne : `base64 -i fichier | tr -d '\n' | pbcopy` sur Mac) :
+   `HABITS_DB_PATH=/data/habits.db`, `APNS_PRIVATE_KEY`, `APNS_KEY_ID`, `APNS_TEAM_ID`, `FCM_SERVICE_ACCOUNT_JSON`.
+5. Redémarrer le nœud, puis lire le journal : `habit watch: on, ios=True android=True`.
+
+La base contient des jetons de notification : ne pas la copier hors du volume.
+
+---
+
 ## Mise à jour
 
 ### Manuelle

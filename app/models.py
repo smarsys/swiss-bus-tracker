@@ -1,7 +1,9 @@
+import re
 from datetime import datetime
 from enum import Enum
+from typing import Literal, Self
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 # Stop identifiers as returned by /v1/stops/search or OJP (e.g. 8504200,
 # ch:1:sloid:70187:0:120793).
@@ -134,3 +136,68 @@ class Trip(BaseModel):
 class TripsResponse(BaseModel):
     fetched_at: datetime
     trips: list[Trip]
+
+
+# --- /v1/habits ---------------------------------------------------------------
+
+# OJP journey references (e.g. ojp:96240:_x0020_:R:j26:14): printable ASCII.
+JOURNEY_REF_PATTERN = r"^[!-~]+$"
+APNS_TOKEN_PATTERN = r"^[0-9A-Fa-f]{64,200}$"
+FCM_TOKEN_PATTERN = r"^[A-Za-z0-9_:.-]{32,1024}$"
+
+
+class HabitLegBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    line: str = Field(max_length=20)
+    board_stop_ref: str = Field(min_length=1, max_length=100, pattern=STOP_REF_PATTERN)
+    journey_ref: str = Field(min_length=1, max_length=200, pattern=JOURNEY_REF_PATTERN)
+    # Planned departure, Zurich wall clock, minutes since midnight of the
+    # habit's day; 1440 or more is after midnight, on the next day.
+    depart_minutes: int = Field(ge=0, lt=2 * 1440)
+
+
+class HabitBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # The app's own number for the habit: only sent back in the alert, to open
+    # the right screen.
+    id: str = Field(min_length=1, max_length=36, pattern=r"^[A-Za-z0-9-]+$")
+    # Bit mask, Monday = 1 ... Sunday = 64.
+    days: int = Field(ge=1, le=127)
+    # Minimum delay to alert about; null = cancellations only.
+    threshold_min: int | None = Field(ge=1, le=120)
+    legs: list[HabitLegBody] = Field(min_length=1, max_length=10)
+
+
+class HabitsSyncBody(BaseModel):
+    """Body of PUT /v1/habits: everything to watch for one device. It replaces
+    what the relay knew; an empty list erases the token and its habits."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    platform: Literal["ios", "android"]
+    token: str = Field(max_length=1024)
+    # The token this device used before, when the system renewed it.
+    previous_token: str | None = Field(default=None, max_length=1024)
+    habits: list[HabitBody] = Field(max_length=50)
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        pattern = APNS_TOKEN_PATTERN if self.platform == "ios" else FCM_TOKEN_PATTERN
+        for value in (self.token, self.previous_token):
+            if value is not None and not re.fullmatch(pattern, value):
+                raise ValueError("not a push token for this platform")
+        if len({h.id for h in self.habits}) != len(self.habits):
+            raise ValueError("duplicate habit id")
+        return self
+
+
+class HabitsSyncResponse(BaseModel):
+    habits: int
+    # False when the relay holds no push credentials for this platform, or when
+    # its watch is not running: the habits are kept but no alert can be sent,
+    # and the app must say so.
+    push_available: bool
+    # Without contact from the app for this long, everything is erased.
+    retention_days: int

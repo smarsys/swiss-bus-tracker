@@ -12,3 +12,7 @@ __pycache__/
 dist/
 build/
 bootstrap.sh
+*.db
+*.db-journal
+*.db.lock
+*.p8
