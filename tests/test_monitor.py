@@ -333,3 +333,36 @@ def test_one_stop_refused_by_ojp_while_others_answer_keeps_the_heartbeat(world):
     world.monitor._fetch = fetch
     world.look(10)
     assert world.store.is_watched(DEPARTURE - timedelta(minutes=10))
+
+
+def test_a_departure_missing_from_the_timetable_is_said_once_a_day(world):
+    world.sync(body(habit("1"), habit("2", legs=[LEG | {"journey_ref": "other"}])))
+    world.events = []
+    for before in (12, 11):
+        world.look(before)
+    assert world.sender.sent == []  # too early: maybe a late update
+    world.sender.outcomes = [FAILED]
+    world.look(10)
+    world.look(9)
+    world.look(8)
+    titles = world.sender.titles
+    # Failed once, sent once, then never again that day, for both habits.
+    assert titles == ["Ligne 425 : départ introuvable"] * 2
+    assert [o for _, _, o in world.sender.sent] == [FAILED, SENT]
+    _, alert, _ = world.sender.sent[-1]
+    assert "Le départ de 12:31 n’est pas dans l’horaire du jour." in alert.body
+    # The next weekday, again once.
+    for before in (12, 10, 9):
+        asyncio.run(world.monitor.tick(DEPARTURE + timedelta(days=1, minutes=-before)))
+    assert len(world.sender.sent) == 3
+
+
+def test_one_empty_answer_is_not_enough(world):
+    world.sync(body(habit()))
+    world.events = []
+    world.look(10)
+    world.events = [event(0)]
+    world.look(9)
+    world.events = []
+    world.look(8)
+    assert world.sender.sent == []
