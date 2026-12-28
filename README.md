@@ -190,6 +190,8 @@ Habitudes Pro à surveiller pour un appareil. Le corps **remplace tout** ce que 
 - quand le retard atteint le seuil, puis seulement s'il augmente encore d'au moins 3 minutes (ou du seuil, s'il est plus grand), ou repasse au-dessus du seuil ;
 - quand une alerte déjà envoyée n'est plus vraie : retard réduit d'au moins 2 minutes, départ rétabli (seulement si le temps réel le confirme).
 
+Chaque alerte nomme la catégorie `habit_alert` (`aps.category` sur iOS, `data.categoryId` sur Android), qui porte le bouton « Prochaines options » de l'app. Sur Android, le message FCM n'a **pas** de bloc `notification` : avec ce bloc, Firebase dessine l'alerte lui-même quand l'app est fermée, sans bouton. C'est donc l'app qui l'affiche, à partir de `data` : expo-notifications quand elle est fermée ou en arrière-plan, son propre code quand elle est ouverte. **Un build de l'app antérieur à swiss-bus-tracker-app#35 n'affiche rien s'il est ouvert à l'écran** : mettre l'app à jour avant de déployer cette version.
+
 Sans temps réel, rien n'est affirmé. Un départ introuvable chez OJP n'envoie rien ; seul leur nombre est journalisé.
 
 **Ce qui est gardé** (SQLite) : jeton, plateforme, date du dernier contact, tronçons, dernière alerte envoyée par jour (3 jours). Tout est effacé à la demande de l'app, quand Apple ou Google déclare le jeton mort, ou après **90 jours sans contact**. Le texte de l'alerte (ligne, arrêt, heures) et le numéro de l'habitude passent par Apple ou Google.

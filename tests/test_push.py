@@ -76,6 +76,8 @@ def test_apns_request(server, alert):
     assert claims["iss"] == "TEAM1"
     payload = json.loads(request.content)
     assert payload["aps"]["alert"] == {"title": alert.title, "body": alert.body}
+    # The button « Prochaines options » (app, src/lib/notifications/push.ts).
+    assert payload["aps"]["category"] == "habit_alert"
     # expo-notifications (iOS) reads the data of a remote alert from `body`.
     assert payload["body"] == {"habit_id": "12"}
 
@@ -126,8 +128,16 @@ def test_fcm_request(server, alert):
     assert str(first.url) == "https://fcm.googleapis.com/v1/projects/p1/messages:send"
     assert first.headers["authorization"] == "Bearer at"
     message = json.loads(first.content)["message"]
-    assert message["android"]["notification"]["channel_id"] == "habit-alerts"
-    assert message["android"]["notification"]["tag"] == message["data"]["tag"] == "tag1"
+    # With a `notification` block, here or under `android`, Firebase draws the
+    # alert of a closed app itself: no button.
+    assert "notification" not in message
+    assert set(message["android"]) == {"priority", "ttl"}
+    assert message["android"]["priority"] == "HIGH"
+    data = message["data"]
+    assert (data["title"], data["message"]) == (alert.title, alert.body)
+    assert (data["channelId"], data["categoryId"], data["tag"]) == ("habit-alerts", "habit_alert", "tag1")
+    # FCM refuses the whole message for one value that is not a string.
+    assert all(isinstance(value, str) for value in data.values())
     assert 500 < int(message["android"]["ttl"].removesuffix("s")) <= 540
     # expo-notifications (Android) parses `body` as the data of the alert.
     assert json.loads(message["data"]["body"]) == {"habit_id": "12"}
