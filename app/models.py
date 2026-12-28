@@ -68,6 +68,37 @@ class DeparturesResponse(BaseModel):
     departures: list[Departure]
 
 
+# --- /v1/stops/nearby ---------------------------------------------------------
+
+
+NearbyMode = Literal["train", "metro", "tram", "bus", "other"]
+
+
+class NearbyRequestBody(BaseModel):
+    """Body of POST /v1/stops/nearby. The app sends a point already rounded to
+    3 decimals (about 100 m); the relay rounds it again. NaN and infinity are
+    refused: they would pass every bound check."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    lat: float = Field(ge=-90, le=90, allow_inf_nan=False)
+    lon: float = Field(ge=-180, le=180, allow_inf_nan=False)
+    radius_m: int = Field(default=300, ge=100, le=1000)
+
+
+class NearbyStop(BaseModel):
+    stop_ref: str
+    name: str
+    # From the rounded point, so about 70 m off at most.
+    distance_m: int
+    # Empty when OJP does not say.
+    modes: list[NearbyMode] = []
+
+
+class NearbyResponse(BaseModel):
+    stops: list[NearbyStop]
+
+
 # --- /v1/trips ----------------------------------------------------------------
 
 

@@ -24,12 +24,15 @@ from app.models import (
     DeparturesResponse,
     HabitsSyncBody,
     HabitsSyncResponse,
+    NearbyRequestBody,
+    NearbyResponse,
     StopMatch,
     StopSearchResponse,
     TripRequestBody,
     TripsResponse,
 )
 from app.monitor import Monitor, OjpBudget, run_forever
+from app.nearby import get_nearby_stops, in_area, round_point
 from app.ojp_client import OJPError, get_stop_events, search_stops
 from app.push import Senders, senders_from_env
 from app.ratelimit import (
@@ -54,7 +57,7 @@ def _env_int(name: str, default: int) -> int:
         logger.warning("%s is not an integer, using %d", name, default)
         return default
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 
 # Habit watch (Pro). Off, with a 503 on its route, until HABITS_DB_PATH points
 # to a file on a persistent volume: on the container's own disk every
@@ -301,21 +304,41 @@ async def v1_departures(
 
 TRIPS_PATH = "/v1/trips"
 HABITS_PATH = "/v1/habits"
+NEARBY_PATH = "/v1/stops/nearby"
+# Routes whose body is private: a 422 never echoes it.
+PRIVATE_BODY_PATHS = (TRIPS_PATH, HABITS_PATH, NEARBY_PATH)
 TRIPS_PAST = timedelta(days=1)
 TRIPS_FUTURE = timedelta(days=400)
 
 
 @app.exception_handler(RequestValidationError)
 async def validation_error_handler(request: Request, exc: RequestValidationError):
-    """On /v1/trips and /v1/habits, a 422 never echoes what was sent (FastAPI's default puts
+    """On PRIVATE_BODY_PATHS, a 422 never echoes what was sent (FastAPI's default puts
     each invalid value, or the whole body, in `input`): only where and why."""
-    if request.url.path not in (TRIPS_PATH, HABITS_PATH):
+    if request.url.path not in PRIVATE_BODY_PATHS:
         return await request_validation_exception_handler(request, exc)
     detail = [
         {"loc": list(err.get("loc", ())), "type": err.get("type", ""), "msg": err.get("msg", "")}
         for err in exc.errors()
     ]
     return JSONResponse(status_code=422, content={"detail": detail})
+
+
+@app.post(NEARBY_PATH, response_model=NearbyResponse)
+async def v1_stops_nearby(body: NearbyRequestBody):
+    """Stops around a point, nearest first.
+
+    Privacy (decisions of 2026-12-27): the position comes in the body, never
+    in the URL, is rounded to about 100 m before anything else, and is neither
+    logged nor kept. No cache on purpose: a cache would keep it in memory."""
+    lat, lon = point = round_point(body.lat, body.lon)
+    if not in_area(point):
+        raise HTTPException(status_code=422, detail="outside_area")
+    try:
+        stops = await get_nearby_stops(lat, lon, body.radius_m)
+    except OJPError:
+        raise HTTPException(status_code=502, detail=UPSTREAM_UNAVAILABLE)
+    return NearbyResponse(stops=stops)
 
 
 @app.post(TRIPS_PATH, response_model=TripsResponse)
