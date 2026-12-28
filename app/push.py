@@ -213,8 +213,10 @@ class FcmSender:
             "token": token,
             # No `notification` block: with one, Firebase draws the alert itself
             # when the app is closed, without any button. With data only,
-            # expo-notifications always draws it. Its keys: `message` is the
-            # text, `body` the notification's data (JSON), `tag` its identifier.
+            # expo-notifications draws it when the app is closed or behind, and
+            # the app itself when it is open (push.ts, showDataOnlyAlert):
+            # builds older than app#35 show nothing while open. Keys: `message`
+            # is the text, `body` the data (JSON), `tag` the identifier.
             # Every value must be a string.
             "data": {
                 "title": alert.title,
