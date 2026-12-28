@@ -24,6 +24,10 @@ APNS_HOSTS = ("https://api.push.apple.com", "https://api.sandbox.push.apple.com"
 APP_ID = "com.smarsys.swissbustracker"
 # Created by the app before it asks for the permission.
 ANDROID_CHANNEL = "habit-alerts"
+# Names the button « Prochaines options », declared by the app when it starts
+# (src/lib/notifications/push.ts). A build that does not know it shows the
+# alert without the button.
+ALERT_CATEGORY = "habit_alert"
 # Apple refuses a provider token older than an hour, and refreshing it more
 # often than every 20 minutes.
 APNS_JWT_SECONDS = 45 * 60
@@ -106,6 +110,7 @@ class ApnsSender:
                 "alert": {"title": alert.title, "body": alert.body},
                 "sound": "default",
                 "thread-id": f"habit-{alert.habit_id}",
+                "category": ALERT_CATEGORY,
             },
             # expo-notifications hands `body` over as the notification's data.
             "body": {"habit_id": alert.habit_id},
@@ -206,19 +211,21 @@ class FcmSender:
         ttl = max(0, int((alert.expires_at - datetime.now(UTC)).total_seconds()))
         message = {
             "token": token,
-            "notification": {"title": alert.title, "body": alert.body},
-            # expo-notifications reads `body` as the notification's data, and
-            # `tag` as its identifier when the app is open.
-            "data": {"body": json.dumps({"habit_id": alert.habit_id}), "tag": alert.tag},
-            "android": {
-                "priority": "HIGH",
-                "ttl": f"{ttl}s",
-                "notification": {
-                    "channel_id": ANDROID_CHANNEL,
-                    "tag": alert.tag,
-                    "sound": "default",
-                },
+            # No `notification` block: with one, Firebase draws the alert itself
+            # when the app is closed, without any button. With data only,
+            # expo-notifications always draws it. Its keys: `message` is the
+            # text, `body` the notification's data (JSON), `tag` its identifier.
+            # Every value must be a string.
+            "data": {
+                "title": alert.title,
+                "message": alert.body,
+                "body": json.dumps({"habit_id": alert.habit_id}),
+                "tag": alert.tag,
+                "channelId": ANDROID_CHANNEL,
+                "categoryId": ALERT_CATEGORY,
             },
+            # HIGH wakes a sleeping phone, which draws the alert.
+            "android": {"priority": "HIGH", "ttl": f"{ttl}s"},
         }
         try:
             async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS) as client:
