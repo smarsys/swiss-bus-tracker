@@ -172,12 +172,26 @@ def test_no_stop_is_an_empty_list(xml):
         _delivery(_place(lat="")),
         _delivery(_place(ref="")),
         _delivery(_place(lat="47.4")),
+        _delivery(_place(lat="46.5215")),  # 500 m away
+        _delivery(_place(lat="") + _place(ref="2", lat="46.5198")),  # unusable + just past the edge
+        _delivery(b"<PlaceResult><Complete>true</Complete></PlaceResult>"),
         _delivery(_place(lat="north")),
     ],
 )
 def test_a_failure_is_never_an_empty_list(xml):
     with pytest.raises(ValueError):
         parse_nearby_response(xml, CENTER, 300)
+
+
+def test_places_just_past_the_edge_are_no_stop():
+    # 311 m from the centre: OJP may measure a little differently.
+    assert parse_nearby_response(_delivery(_place(lat="46.5198")), CENTER, 300) == []
+
+
+def test_a_repeated_stop_keeps_its_nearest_position():
+    xml = _delivery(_place(lat="46.5173") + _place(lat="46.5190"))
+    [stop] = parse_nearby_response(xml, CENTER, 300)
+    assert stop.distance_m == 33
 
 
 def test_an_unusable_place_does_not_hide_the_others():
@@ -244,6 +258,8 @@ def test_area(client, monkeypatch, lat, lon, status):
         '{"lat": 46.516612, "lon": Infinity}',
         '{"lat": 146.516612, "lon": 6.629087}',
         '{"lat": 46.516612, "lon": 6.629087',
+        # A lone surrogate as a field name: the 422 itself must not fail.
+        '{"lat": 46.516612, "\\ud800": 1}',
     ],
 )
 def test_validation_never_echoes_input(client, monkeypatch, raw):

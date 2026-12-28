@@ -140,9 +140,12 @@ def _modes(place) -> list[NearbyMode]:
     return [mode for mode in _MODE_ORDER if mode in found]
 
 
-def _stop(place, center: Point) -> NearbyStop | None:
+def _stop(result, center: Point) -> NearbyStop | None:
     """None when the place is not a stop the app can use: no reference, no
     name or no position."""
+    place = result.find("ojp:Place", NSMAP)
+    if place is None:
+        return None
     ref = _text(place, "ojp:StopPlace/ojp:StopPlaceRef")
     name = _text(place, "ojp:StopPlace/ojp:StopPlaceName/ojp:Text")
     lat = _text(place, "ojp:GeoPosition/siri:Latitude")
@@ -177,8 +180,8 @@ def parse_nearby_response(xml_bytes: bytes, center: Point, radius_m: int) -> lis
     delivery = root.find(".//ojp:OJPLocationInformationDelivery", NSMAP)
     if delivery is None:
         raise ValueError("no OJPLocationInformationDelivery")
-    places = delivery.findall("ojp:PlaceResult/ojp:Place", NSMAP)
-    if not places:
+    results = delivery.findall("ojp:PlaceResult", NSMAP)
+    if not results:
         codes = _problem_codes(root)
         if codes and codes <= NO_RESULT_CODES:
             return []
@@ -190,16 +193,21 @@ def parse_nearby_response(xml_bytes: bytes, center: Point, radius_m: int) -> lis
             logger.warning("OJP nearby search failed: %s", ",".join(sorted(codes)) or "status false")
             raise ValueError("OJP location delivery with an error")
         return []
-    if len(places) >= OJP_RESULTS:
+    if len(results) >= OJP_RESULTS:
         logger.warning("OJP nearby search: answer full, the nearest stops may be missing")
-    # The same stop can come back more than once.
-    by_ref = {stop.stop_ref: stop for stop in (_stop(p, center) for p in places) if stop}
-    if not by_ref:
-        raise ValueError("no usable stop in the OJP places")
-    stops = sorted(by_ref.values(), key=lambda s: (s.distance_m, s.name))
-    if stops[0].distance_m > 2 * radius_m:
-        raise ValueError("OJP ignored the circle")
-    return [s for s in stops if s.distance_m <= radius_m][:MAX_STOPS]
+    usable = [stop for stop in (_stop(result, center) for result in results) if stop]
+    kept: dict[str, NearbyStop] = {}
+    for stop in sorted(usable, key=lambda s: (s.distance_m, s.name)):
+        if stop.distance_m <= radius_m:
+            # The same stop can come back more than once: the nearest one stays.
+            kept.setdefault(stop.stop_ref, stop)
+    if not kept:
+        # OJP did find places. Unless all are just past the edge (it may
+        # measure a little differently), this is not "no stop here".
+        edge = radius_m * 1.1 + 20
+        if len(usable) < len(results) or any(stop.distance_m > edge for stop in usable):
+            raise ValueError("no usable stop within the circle in the OJP places")
+    return list(kept.values())[:MAX_STOPS]
 
 
 async def get_nearby_stops(lat: float, lon: float, radius_m: int) -> list[NearbyStop]:
