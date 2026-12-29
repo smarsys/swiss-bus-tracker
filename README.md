@@ -85,6 +85,12 @@ Noms de champs en snake_case ; valeurs de `status` en camelCase.
 - `status` : `onTime` (≤ 1 min), `delayed`, `cancelled`, `scheduled` (pas de temps réel), `unknown`. `delay_minutes` et `already_passed` sont calculés à la réception de la réponse OJP, juste après `fetched_at` (pris avant l'appel, pour que l'âge affiché ne soit jamais trop jeune). L'app calcule l'âge à partir de `fetched_at` et ne suppose pas qu'il ne fait qu'augmenter.
 - `estimated_time` vaut `null` sans temps réel.
 
+### `POST /v1/departures`
+
+Même réponse que `GET /v1/departures`, avec l'arrêt dans le **corps** : pour « Autour de moi », où les arrêts demandés ensemble diraient où se trouve l'utilisateur. Le journal d'accès ne contient que `POST /v1/departures`. Le cache de 20 s est commun aux deux routes ; il garde les départs d'un arrêt, sans dire qui les a demandés.
+
+Corps JSON (tout champ inconnu → 422) : `{"stop_ref": "8504200", "window_min": 120, "limit": 50}`. `window_min` 1 à 360, défaut 60 ; `limit` 1 à 50, défaut 5. Pas de `line` ni de `direction` : l'app filtre elle-même.
+
 ### `POST /v1/stops/nearby`
 
 Arrêts autour d'un point (OJP LocationInformationRequest, cercle), pour « Autour de moi » et « Rentrer ».
@@ -200,7 +206,7 @@ Sans temps réel, rien n'est affirmé. Un départ introuvable chez OJP n'envoie 
 
 | Code | Corps | Sens |
 |---|---|---|
-| 422 | `{"detail": …}` | Paramètre invalide (longueur, caractère de contrôle). Sur `/v1/trips`, `/v1/habits` et `/v1/stops/nearby`, chaque erreur ne donne que `loc`, `type` et `msg` : jamais la valeur reçue. |
+| 422 | `{"detail": …}` | Paramètre invalide (longueur, caractère de contrôle). Sur `/v1/trips`, `/v1/habits`, `/v1/stops/nearby` et `POST /v1/departures`, chaque erreur ne donne que `loc`, `type` et `msg` : jamais la valeur reçue. |
 | 422 | `{"detail": "same_stop"}`, `"unknown_stop"`, `"date_out_of_range"` | `/v1/trips` : origine = destination, arrêt inconnu d'OJP, date hors de l'horaire. |
 | 422 | `{"detail": "outside_area"}` | `/v1/stops/nearby` : point hors de la Suisse et de ses abords. |
 | 429 | `{"detail": "rate_limited"}` + en-tête `Retry-After` (s) | Trop de requêtes pour ce client. |
@@ -223,7 +229,7 @@ Sans temps réel, rien n'est affirmé. Un départ introuvable chez OJP n'envoie 
 
 Les secrets (`APNS_PRIVATE_KEY`, `FCM_SERVICE_ACCOUNT_JSON`) s'écrivent tels quels ou en base64 (`base64 -i AuthKey_XXXX.p8`), jamais dans ce dépôt. Une clé absente ou invalide n'éteint que sa plateforme. Au démarrage, le journal indique `habit watch: on, ios=True android=True`, puis `habit watch: running in this process` dans un seul des processus (verrou `<HABITS_DB_PATH>.lock`). Mise en place pas à pas : [DEPLOYMENT.md](DEPLOYMENT.md#alertes-des-habitudes).
 
-Journaux : l'adresse du client dans le journal d'accès d'uvicorn est tronquée (IPv4 /24, IPv6 /48). Le chemin et la requête (`q=`, `stop_ref=`) restent journalisés ; `POST /v1/trips` et `POST /v1/stops/nearby` ne laissent que leur chemin (le corps n'est jamais journalisé, ni par uvicorn ni par le relais). Les journaux du proxy Jelastic ne sont pas concernés.
+Journaux : l'adresse du client dans le journal d'accès d'uvicorn est tronquée (IPv4 /24, IPv6 /48). Le chemin et la requête (`q=`, `stop_ref=`) des GET restent journalisés ; `POST /v1/trips`, `POST /v1/stops/nearby` et `POST /v1/departures` ne laissent que leur chemin (le corps n'est jamais journalisé, ni par uvicorn ni par le relais). Les journaux du proxy Jelastic ne sont pas concernés.
 
 Au premier appel de chaque processus, le journal indique `rate limit: first request has N X-Forwarded-For entries` : `N` doit valoir `RATE_LIMIT_PROXY_HOPS`. Sinon, corriger la variable. Trop basse : la clé devient l'adresse d'un de nos proxys, et **tous les clients partagent un seul compteur** (le service entier peut recevoir des 429). Trop haute : la clé devient une entrée écrite par le client, qui peut contourner la limite. Tant que la topologie n'est pas vérifiée, `RATE_LIMIT_PER_MINUTE=0` désactive la limite sans rien changer d'autre.
 
