@@ -68,6 +68,17 @@ class DeparturesResponse(BaseModel):
     departures: list[Departure]
 
 
+class DeparturesRequestBody(BaseModel):
+    """Body of POST /v1/departures. Unknown fields are rejected so that the
+    app cannot send more than the documented data by mistake."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    stop_ref: str = Field(min_length=1, max_length=100, pattern=STOP_REF_PATTERN)
+    window_min: int = Field(default=60, ge=1, le=360)
+    limit: int = Field(default=5, ge=1, le=50)
+
+
 # --- /v1/stops/nearby ---------------------------------------------------------
 
 

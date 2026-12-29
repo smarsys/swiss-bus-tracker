@@ -21,6 +21,7 @@ from app.habit_store import RETENTION, HabitStore
 from app.logsetup import configure_logging
 from app.models import (
     Departure,
+    DeparturesRequestBody,
     DeparturesResponse,
     HabitsSyncBody,
     HabitsSyncResponse,
@@ -57,7 +58,7 @@ def _env_int(name: str, default: int) -> int:
         logger.warning("%s is not an integer, using %d", name, default)
         return default
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 
 # Habit watch (Pro). Off, with a 503 on its route, until HABITS_DB_PATH points
 # to a file on a persistent volume: on the container's own disk every
@@ -291,6 +292,12 @@ async def v1_departures(
 ):
     for value, field in ((stop_ref, "stop_ref"), (line, "line"), (direction, "direction")):
         _reject_control_chars(value, field)
+    return await _departures_response(stop_ref, window_min, line, direction, limit)
+
+
+async def _departures_response(
+    stop_ref: str, window_min: int, line: str | None, direction: str | None, limit: int
+) -> DeparturesResponse:
     try:
         fetched_at, departures = await _fetch_departures(stop_ref, window_min)
     except OJPError:
@@ -302,11 +309,22 @@ async def v1_departures(
     )
 
 
+DEPARTURES_PATH = "/v1/departures"
+
+
+@app.post(DEPARTURES_PATH, response_model=DeparturesResponse)
+async def v1_departures_private(body: DeparturesRequestBody):
+    """Same answer as GET /v1/departures, with the stop in the body: for the
+    stops around the user, which together tell where they are. The access log
+    keeps the URL of a GET; of this route it keeps the path only."""
+    return await _departures_response(body.stop_ref, body.window_min, None, None, body.limit)
+
+
 TRIPS_PATH = "/v1/trips"
 HABITS_PATH = "/v1/habits"
 NEARBY_PATH = "/v1/stops/nearby"
 # Routes whose body is private: a 422 never echoes it.
-PRIVATE_BODY_PATHS = (TRIPS_PATH, HABITS_PATH, NEARBY_PATH)
+PRIVATE_BODY_PATHS = (TRIPS_PATH, HABITS_PATH, NEARBY_PATH, DEPARTURES_PATH)
 TRIPS_PAST = timedelta(days=1)
 TRIPS_FUTURE = timedelta(days=400)
 
@@ -315,7 +333,8 @@ TRIPS_FUTURE = timedelta(days=400)
 async def validation_error_handler(request: Request, exc: RequestValidationError):
     """On PRIVATE_BODY_PATHS, a 422 never echoes what was sent (FastAPI's default puts
     each invalid value, or the whole body, in `input`): only where and why."""
-    if request.url.path not in PRIVATE_BODY_PATHS:
+    # A GET has no body; what it sends is in its URL already.
+    if request.method == "GET" or request.url.path not in PRIVATE_BODY_PATHS:
         return await request_validation_exception_handler(request, exc)
     detail = [
         {"loc": list(err.get("loc", ())), "type": err.get("type", ""), "msg": err.get("msg", "")}
